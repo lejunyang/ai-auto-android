@@ -41,9 +41,10 @@ func TestObserveScreenshotWritesValidatedPNGAndMetadata(t *testing.T) {
 	executor := &scriptedExecutor{
 		results: []process.Result{
 			{Stdout: []byte("List of devices attached\nONE\tdevice usb:1-1\nTWO\tdevice usb:1-2\n")},
+			{Stdout: []byte("Display 123 (HWC display 0): port=1\n")},
 			{Stdout: png},
 		},
-		errors: []error{nil, nil},
+		errors: []error{nil, nil, nil},
 	}
 	app, stdout := testApp(executor, "")
 	outputPath := filepath.Join(t.TempDir(), "screen.png")
@@ -68,7 +69,7 @@ func TestObserveScreenshotWritesValidatedPNGAndMetadata(t *testing.T) {
 	if data["format"] != "png" || data["sizeBytes"].(float64) != float64(len(png)) || len(data["sha256"].(string)) != 64 {
 		t.Fatalf("metadata = %#v", data)
 	}
-	assertCLICall(t, executor.calls[1], "-s", "TWO", "exec-out", "screencap", "-p")
+	assertCLICall(t, executor.calls[2], "-s", "TWO", "exec-out", "screencap", "-p")
 }
 
 func TestActionTapUsesExactADBArgumentsWithMultipleDevices(t *testing.T) {

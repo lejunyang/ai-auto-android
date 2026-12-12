@@ -32,6 +32,8 @@ type Client struct {
 	now       func() time.Time
 	// displayID 仅由 WithDisplay 复制设置，不能改变共享客户端的主屏行为。
 	displayID *int
+	// assistTransportID 绑定已选传输，设备重连期间命令也不会落到替换设备上。
+	assistTransportID int
 }
 
 // DoctorCheck 表示一项可独立定位故障的 ADB 诊断结果。
@@ -355,10 +357,22 @@ func selectDevice(devices []protocol.Device, serial string) (protocol.Device, er
 			)
 		}
 	}
-	for _, device := range devices {
-		if device.Serial == serial {
-			return device, nil
+	var selected *protocol.Device
+	for i := range devices {
+		if devices[i].Serial == serial {
+			if selected != nil {
+				return protocol.Device{}, apperr.New(
+					apperr.CodeMultipleDevices,
+					"The requested serial identifies multiple ADB device transports.",
+					false,
+					map[string]any{"device": serial},
+				)
+			}
+			selected = &devices[i]
 		}
+	}
+	if selected != nil {
+		return *selected, nil
 	}
 	return protocol.Device{}, apperr.New(
 		apperr.CodeDeviceNotFound,
@@ -403,7 +417,7 @@ func (c *Client) run(ctx context.Context, args []string, options process.Options
 	if options.MaxOutput <= 0 {
 		options.MaxOutput = c.maxOutput
 	}
-	result, err := c.executor.Run(ctx, c.path, args, options)
+	result, err := c.executor.Run(ctx, c.path, c.assistArgs(args), options)
 	if err == nil {
 		return result, nil
 	}

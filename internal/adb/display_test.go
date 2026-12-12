@@ -127,11 +127,11 @@ func TestDisplayHierarchyRejectsUnsupportedAPIBeforeDump(t *testing.T) {
 
 // 主屏截图继续使用既有 screencap 路径，显式零值不依赖辅助进程。
 func TestExplicitPrimaryScreenshotUsesLegacyCommand(t *testing.T) {
-	f := &fakeADB{results: []process.Result{{Stdout: []byte(twoOnlineDevices)}, {Stdout: validPNG(t)}}, errors: []error{nil, nil}}
+	f := &fakeADB{results: []process.Result{{Stdout: []byte(twoOnlineDevices)}, {Stdout: []byte(singlePhysicalDisplay)}, {Stdout: validPNG(t)}}, errors: []error{nil, nil, nil}}
 	if _, err := NewClient("adb", f).WithDisplay(0).Screenshot(context.Background(), "FIRST"); err != nil {
 		t.Fatal(err)
 	}
-	assertArgs(t, f.calls[1], "-s", "FIRST", "exec-out", "screencap", "-p")
+	assertArgs(t, f.calls[2], "-s", "FIRST", "exec-out", "screencap", "-p")
 }
 
 func TestForwardAbstractUsesExactSocket(t *testing.T) {

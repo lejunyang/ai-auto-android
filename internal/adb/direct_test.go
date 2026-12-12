@@ -21,14 +21,17 @@ FIRST	device usb:1-1 model:Pixel_8 transport_id:1
 SECOND	device usb:1-2 model:Pixel_9 transport_id:2
 `
 
+const singlePhysicalDisplay = "Display 123 (HWC display 0): port=1\n"
+
 func TestScreenshotUsesExecOutAndValidatesPNG(t *testing.T) {
 	image := validPNG(t)
 	fake := &fakeADB{
 		results: []process.Result{
 			{Stdout: []byte(twoOnlineDevices)},
+			{Stdout: []byte(singlePhysicalDisplay)},
 			{Stdout: image},
 		},
-		errors: []error{nil, nil},
+		errors: []error{nil, nil, nil},
 	}
 	screenshot, err := NewClient("/fake/adb", fake).Screenshot(context.Background(), "SECOND")
 	if err != nil {
@@ -37,9 +40,9 @@ func TestScreenshotUsesExecOutAndValidatesPNG(t *testing.T) {
 	if !bytes.Equal(screenshot.Bytes, image) || len(screenshot.SHA256) != 64 {
 		t.Fatalf("screenshot = %#v", screenshot)
 	}
-	assertArgs(t, fake.calls[1], "-s", "SECOND", "exec-out", "screencap", "-p")
-	if fake.options[1].MaxOutput != maxScreenshotOutput {
-		t.Fatalf("max output = %d", fake.options[1].MaxOutput)
+	assertArgs(t, fake.calls[2], "-s", "SECOND", "exec-out", "screencap", "-p")
+	if fake.options[2].MaxOutput != maxScreenshotOutput {
+		t.Fatalf("max output = %d", fake.options[2].MaxOutput)
 	}
 }
 
@@ -52,9 +55,10 @@ func TestScreenshotRejectsInvalidOrTruncatedPNG(t *testing.T) {
 		fake := &fakeADB{
 			results: []process.Result{
 				{Stdout: []byte(twoOnlineDevices)},
+				{Stdout: []byte(singlePhysicalDisplay)},
 				screenshotResult,
 			},
-			errors: []error{nil, nil},
+			errors: []error{nil, nil, nil},
 		}
 		_, err := NewClient("/fake/adb", fake).Screenshot(context.Background(), "FIRST")
 		assertAppErrorCode(t, err, apperr.CodeActionFailed)

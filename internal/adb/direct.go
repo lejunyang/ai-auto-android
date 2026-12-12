@@ -41,16 +41,12 @@ var (
 
 // allowedKeys 是直连 ADB 允许发出的按键白名单。
 //
-// 键集合以 protocol/schema/v1/action.schema.json 的 uiPressKey.params.key 为单一
-// 权威来源。此前这里少了 MOVE_HOME / MOVE_END / PAGE_UP / PAGE_DOWN 四个光标与
-// 翻页键，导致协议允许的键在直连通道上被拒，而错误只说「不在白名单」，
-// 调用方无从判断该信哪一份枚举。
-//
-// 仍然是白名单而不是任意 keycode：开放任意值会引入 POWER、CALL、系统设置等键，
-// 那需要独立的安全决策，不属于本次对齐。
+// 通用键集合与协议的 uiPressKey 枚举对齐。POWER 仅用于绑定了传输的人工操作会话，
+// 以保留普通 CLI 和 MCP 的按键边界。
 var allowedKeys = map[string]string{
 	"BACK":        "KEYCODE_BACK",
 	"HOME":        "KEYCODE_HOME",
+	"POWER":       "KEYCODE_POWER",
 	"RECENTS":     "KEYCODE_APP_SWITCH",
 	"ENTER":       "KEYCODE_ENTER",
 	"TAB":         "KEYCODE_TAB",
@@ -79,7 +75,9 @@ var allowedKeys = map[string]string{
 func SupportedKeys() []string {
 	keys := make([]string, 0, len(allowedKeys))
 	for key := range allowedKeys {
-		keys = append(keys, key)
+		if key != "POWER" {
+			keys = append(keys, key)
+		}
 	}
 	return keys
 }
@@ -113,10 +111,38 @@ func (c *Client) Screenshot(ctx context.Context, serial string) (Screenshot, err
 	if err := c.requireOnlineDevice(ctx, serial); err != nil {
 		return Screenshot{}, err
 	}
-	result, err := c.run(ctx, []string{"-s", serial, "exec-out", "screencap", "-p"}, process.Options{
+	return c.CapturePrimaryPNG(ctx, serial, c.probePrimaryDisplay(ctx, serial, false))
+}
+
+// CapturePrimaryPNG 以已解析的屏幕为目标抓取 PNG，供实时通道复用当前显示状态。
+func (c *Client) CapturePrimaryPNG(ctx context.Context, serial string, screen PrimaryDisplay) (Screenshot, error) {
+	if err := ValidateSerial(serial); err != nil {
+		return Screenshot{}, err
+	}
+	args := []string{"-s", serial, "exec-out", "screencap", "-p"}
+	if screen.PhysicalID != "" {
+		if _, err := strconv.ParseUint(screen.PhysicalID, 10, 64); err != nil {
+			return Screenshot{}, invalidField("displayId", "must be an unsigned physical display ID")
+		}
+		args = append(args, "-d", screen.PhysicalID)
+	}
+	// exec-out 合并远端 stderr。仅已确认单屏时保留原有 argv。
+	if !screen.SinglePhysical {
+		// 旧版 adb 会把各 exec-out 参数分别引用，重定向需要放入一条 shell 命令。
+		args = append(args[:3], strings.Join(args[3:], " ")+" 2>/dev/null")
+	}
+	options := process.Options{
 		Timeout:   20 * time.Second,
 		MaxOutput: maxScreenshotOutput,
-	})
+	}
+	result, err := c.run(ctx, args, options)
+	if err == nil && screen.SinglePhysical && !result.OutputTruncated &&
+		!bytes.HasPrefix(result.Stdout, pngSignature) && bytes.Contains(result.Stdout, pngSignature) {
+		// 屏幕探测与抓取之间可能发生切换，重新定位后取一张干净的 PNG。
+		next := c.probePrimaryDisplay(ctx, serial, false)
+		next.SinglePhysical = false
+		return c.CapturePrimaryPNG(ctx, serial, next)
+	}
 	if err != nil {
 		return Screenshot{}, err
 	}
@@ -274,8 +300,9 @@ func (c *Client) Text(ctx context.Context, serial, text string) (ActionResult, e
 
 // Key 只执行预定义键值白名单中的全局或导航按键。
 func (c *Client) Key(ctx context.Context, serial, key string) (ActionResult, error) {
-	keyCode, ok := allowedKeys[strings.ToUpper(key)]
-	if !ok {
+	key = strings.ToUpper(key)
+	keyCode, ok := allowedKeys[key]
+	if !ok || (key == "POWER" && c.assistTransportID == 0) {
 		return ActionResult{}, invalidField("key", "is not in the supported key allowlist")
 	}
 	return c.inputAction(ctx, serial, "ui.pressKey", "keyevent", keyCode)
@@ -411,6 +438,10 @@ func (c *Client) runAction(
 func (c *Client) requireOnlineDevice(ctx context.Context, serial string) error {
 	if c.displayID != nil && (*c.displayID < 0 || *c.displayID > 2147483647) {
 		return apperr.New(apperr.CodeDisplayNotFound, "Target must be 0 (primary) or a positive helper-owned virtual display ID.", false, nil)
+	}
+	if c.assistTransportID != 0 {
+		_, err := c.AssistDevice(ctx, serial)
+		return err
 	}
 	if err := ValidateSerial(serial); err != nil {
 		return err
