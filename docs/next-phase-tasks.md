@@ -1167,6 +1167,8 @@ provider 尚未全部 concrete，且 N47 API 30 control endpoint 尚无设备闭
 
 ### [ ] Task N54：可选 scrcpy 人工接管
 
+浏览器查看画面和人工操作已由 [`aactl assist`](assist.md) 提供，N54 剩余 scrcpy 的低延迟和暂停/归还联动。
+
 **目标：** 在自动化暂停时提供受控人工显示和恢复，不改变默认执行内核。
 
 **具体步骤：**

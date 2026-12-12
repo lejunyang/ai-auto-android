@@ -70,6 +70,8 @@ aactl observe screenshot --device SERIAL --output screenshot.png --json
 aactl observe hierarchy --device SERIAL --json
 ```
 
+- `aactl assist --device SERIAL` 在浏览器查看实时画面并人工操作设备。见 [使用说明](docs/assist.md)。
+
 Android 11+ 无线调试使用设备显示的两个不同 endpoint；配对码由交互式 stdin
 读取，不要放进参数或日志：
 

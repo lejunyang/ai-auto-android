@@ -32,6 +32,8 @@ aactl action stop --device SERIAL --package com.example.app --json
 
 这些命令只映射到固定的类型化 ADB 参数，不提供任意 shell。
 
+- `aactl assist --device SERIAL` 启动设备实时画面和人工操作通道。见 [使用说明与线协议](../docs/assist.md)。
+
 桌面桥需要先在 Android App 的“桌面桥”页面手动开启。App 只监听设备
 `127.0.0.1:38383`；`aactl` 使用指定设备的 ADB forward 分配本机临时端口：
 
