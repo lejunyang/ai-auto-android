@@ -9,8 +9,8 @@
 同次源码构建的 CLI 与 `aactl-displayd.apk`。App debug APK 独立发布，所有八归档和
 App APK 均列入 SHA256SUMS，不再额外发布裸 CLI。
 
-Platform-Tools 固定在 [osdk.toml](../osdk.toml) 的 `37.0.1`，供应链记录见
-[固定清单](../scripts/platform-tools.lock.json)。清单于 2026-11-14 从 Google
+Platform-Tools 固定在 [osdk.toml](../osdk.toml) 的 `37.0.3`，供应链记录见
+[固定清单](../scripts/platform-tools.lock.json)。清单于 2026-12-12 从 Google
 [repository2-3.xml](https://dl.google.com/android/repository/repository2-3.xml) 的稳定
 `platform-tools` 包获取系统、版本、归档名、字节数和 SHA-1；先核对实际下载的大小与
 官方 SHA-1，再计算并固定 SHA-256。完整取值和下载核对过程见

@@ -11,7 +11,7 @@ CLI、MCP stdio 服务、Kotlin/Compose Android App 和三组可移植 Agent Ski
 ## 安装
 
 默认推荐 [Release](https://github.com/lejunyang/ai-auto-android/releases) 中的完整包，
-已包含 CLI、同版 `aactl-displayd.apk` 和官方 Platform-Tools `37.0.1` 的 ADB 运行文件：
+已包含 CLI、同版 `aactl-displayd.apk` 和官方 Platform-Tools `37.0.3` 的 ADB 运行文件：
 
 1. 下载匹配系统/架构的 `aactl_<version>_<os>_<arch>.zip`（Windows）或
    `.tar.gz`（macOS/Linux），核对同一 Release 的 `SHA256SUMS`，整体解压。

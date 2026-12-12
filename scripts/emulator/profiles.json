@@ -6,7 +6,7 @@
   },
   "toolchain": {
     "commandLineToolsRevision": "23.0",
-    "platformToolsRevision": "37.0.1",
+    "platformToolsRevision": "37.0.3",
     "emulatorRevision": "37.1.11",
     "platformRevision": "2",
     "buildToolsRevision": "36.0.0"

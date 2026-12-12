@@ -118,3 +118,18 @@ c71fb5b704be898d45095a5ecd0021bbf150d2a56c80e83bd44d51b5a4412093  ai-auto-androi
 - 未覆盖：macOS arm64/amd64、Linux amd64实际运行；linux/arm64完整包；macOS公证/下载隔离属性；真机/OEM/API33/34、实际v1→v2升级与长期flaky统计。本轮不为这些能力作验收结论。
 - 设计未偏离；实现选择为已存在DIST_DIR拒绝覆盖，包内只附ADB所需子集。过程纠正（首次手工许可变量遗漏、裸make入口、临时Go格式、守卫字段、启动/关闭时机）见Round3/4，不隐藏失败或放宽判据。唯一设备、授权及官方来源边界保持。
 - 本规格R0–R4按实现/单测/实际设备证据勾选；提交只含允许范围的文本源码/配置/文档，不含二进制/缓存/发布产物。最终提交后再用git status/worktree与设备/进程只读复核；不push，不移除指定worktree。
+
+## 2026-12-12 Platform-Tools 固定版本升到 37.0.3
+
+- 原因：Google 的 repository2-3.xml 稳定通道已不再列出 `37.0.1`（当日稳定通道为 `37.0.3`，`37.0.4` 在 channel-2）。`osdk install android-platform-tools` 因此报 `could not resolve version 37.0.1`，CI 的 Android 作业和发布流程都停在安装工具链一步。
+- 做法同首次固定：从 repository2-3.xml 取 `platform-tools` 稳定包三个系统的归档名、字节数和 SHA-1，下载后先核对大小与官方 SHA-1，再计算 SHA-256 写入固定清单。
+
+| 系统 | 归档 | 字节数 | SHA-1（官方索引，与下载一致） | SHA-256（本次计算） |
+| --- | --- | --- | --- | --- |
+| darwin | platform-tools_r37.0.3-darwin.zip | 16597626 | d48920e2650321710b4d15d3acd9e277d59cd55b | df21339b9371fef9b19264404338dc686f59a88a1dce634b963da344909001d6 |
+| linux | platform-tools_r37.0.3-linux.zip | 9571024 | e1579b288a7ae4e9bc28dedec6a154d78b3c04ed | 214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1 |
+| windows | platform-tools_r37.0.3-win.zip | 8188601 | 7fea85bc18d0480bc81d3603952d666f49496e5a | 89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d |
+
+- 同步修改：`osdk.toml` 的 pin、模拟器 profile 的 `platformToolsRevision`、README 与安全分发文档里的版本和核对日期。记录历史实测环境的文档和脚本里的 `37.0.1` 路径不改。
+- 未验证：随包的 37.0.3 ADB 在三个系统上的实际运行（之前 Windows 完整包的实测用的是 37.0.1）；真实 `make release` 由发布 workflow 执行。
+
