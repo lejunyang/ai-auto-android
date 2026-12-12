@@ -86,6 +86,9 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		requestID = "00000000-0000-4000-8000-000000000000"
 	}
 	cleanArgs, compact := extractJSONFlag(args)
+	if len(cleanArgs) >= 1 && cleanArgs[0] == "assist" {
+		return a.runAssist(ctx, requestID, startedAt, cleanArgs[1:], compact)
+	}
 	if len(cleanArgs) >= 2 && cleanArgs[0] == "bridge" && cleanArgs[1] == "lan" {
 		lanArgs, terminal, terminalErr := extractLANTerminalFlag(cleanArgs[2:], compact)
 		if terminalErr != nil {
@@ -190,7 +193,7 @@ func (a *App) execute(ctx context.Context, args []string) (any, error) {
 	case "mcp":
 		return nil, usageError("Usage: aactl mcp serve")
 	default:
-		return nil, usageError("Unknown command. Supported commands: version, doctor, devices, device, observe, action, display, camera, check, file, recording, bridge, mcp.")
+		return nil, usageError("Unknown command. Supported commands: version, doctor, devices, device, observe, action, display, camera, check, file, recording, bridge, assist, mcp.")
 	}
 }
 

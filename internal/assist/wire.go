@@ -1,0 +1,39 @@
+// Package assist 提供浏览器的 Android 实时画面和人工输入通道。
+package assist
+
+import (
+	"encoding/binary"
+	"time"
+)
+
+const (
+	jpegCodec   = "jpeg"
+	videoCodec  = "h264"
+	frameHeader = "aad-frame/1"
+)
+
+type deviceInfo struct {
+	Serial   string `json:"serial"`
+	Model    string `json:"model"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+	Rotation int    `json:"rotation"`
+}
+
+type message map[string]any
+
+// encodeFrame 写入与宿主共享的固定长度大端头，后面紧跟单张 JPEG 或单个视频访问单元。
+func encodeFrame(codec byte, key bool, width, height int, elapsed time.Duration, payload []byte) []byte {
+	const header = 24
+	data := make([]byte, header+len(payload))
+	data[0], data[1] = 1, codec
+	if key {
+		data[2] = 1
+	}
+	binary.BigEndian.PutUint32(data[4:], uint32(width))
+	binary.BigEndian.PutUint32(data[8:], uint32(height))
+	binary.BigEndian.PutUint16(data[12:], header)
+	binary.BigEndian.PutUint64(data[16:], uint64(elapsed.Milliseconds()))
+	copy(data[header:], payload)
+	return data
+}

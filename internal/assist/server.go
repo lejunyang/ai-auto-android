@@ -1,0 +1,280 @@
+package assist
+
+// 功能用途：提供只监听回环的 HTTP/WS 会话，并协调公告、设备探测和退出回收。
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os/signal"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lejunyang/ai-auto-android/internal/adb"
+	"github.com/lejunyang/ai-auto-android/internal/apperr"
+)
+
+//go:embed viewer.html
+var viewerHTML []byte
+
+var bitRatePattern = regexp.MustCompile(`^[1-9][0-9]{0,8}[kKmM]?$\z`)
+
+// Options 定义人工查看会话的启动参数。
+type Options struct {
+	Serial, Listen, BitRate           string
+	ViewOnly, UntilStdinCloses        bool
+	MaxViewers, MaxSize, Quality, FPS int
+	codecs                            []string
+}
+
+// ParseOptions 校验所有参数，包含显式 serial 和回环监听边界。
+func ParseOptions(args []string) (Options, error) {
+	var o Options
+	var codecs string
+	flags := flag.NewFlagSet("assist", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&o.Serial, "device", "", "")
+	flags.StringVar(&o.Listen, "listen", "127.0.0.1:0", "")
+	flags.BoolVar(&o.ViewOnly, "view-only", false, "")
+	flags.BoolVar(&o.UntilStdinCloses, "until-stdin-closes", false, "")
+	flags.IntVar(&o.MaxViewers, "max-viewers", 8, "")
+	flags.StringVar(&codecs, "codecs", "h264,jpeg", "")
+	flags.IntVar(&o.MaxSize, "max-size", 1280, "")
+	flags.StringVar(&o.BitRate, "bit-rate", "4M", "")
+	flags.IntVar(&o.Quality, "quality", 70, "")
+	flags.IntVar(&o.FPS, "fps", 5, "")
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
+		// flag 的原始错误可能含有命令行上的私有值，公开输出只使用固定提示。
+		return Options{}, invalid("Invalid assist options.")
+	}
+	if err := adb.ValidateSerial(o.Serial); err != nil {
+		return Options{}, err
+	}
+	host, port, err := net.SplitHostPort(o.Listen)
+	if err != nil {
+		return Options{}, invalid("--listen must specify a loopback address and port.")
+	}
+	if strings.EqualFold(host, "localhost") {
+		host = "127.0.0.1"
+	}
+	if !net.ParseIP(host).IsLoopback() {
+		return Options{}, invalid("--listen must use a loopback address.")
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return Options{}, invalid("--listen must specify a numeric port.")
+	}
+	o.Listen = net.JoinHostPort(host, port)
+	for _, codec := range strings.Split(codecs, ",") {
+		if (codec != jpegCodec && codec != videoCodec) || slices.Contains(o.codecs, codec) {
+			return Options{}, invalid("--codecs must list h264 and/or jpeg without repeats.")
+		}
+		o.codecs = append(o.codecs, codec)
+	}
+	if o.MaxViewers < 1 || o.MaxSize < 2 || o.FPS < 1 || o.FPS > int(time.Second) ||
+		o.Quality < 1 || o.Quality > 100 || !bitRatePattern.MatchString(o.BitRate) {
+		return Options{}, invalid("Expected positive --max-viewers, --max-size of at least 2, a positive --fps, numeric --bit-rate and --quality in 1..100.")
+	}
+	return o, nil
+}
+
+func invalid(reason string) error {
+	return apperr.New(apperr.CodeInvalidArgument, reason, false, nil)
+}
+
+// Serve 核对设备、绑定监听端口并公告会话。返回 announced 供 CLI 区分运行错误和启动信封。
+func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reader, stdout, stderr io.Writer) (announced bool, err error) {
+	signalContext, stopSignals := signal.NotifyContext(parent, shutdownSignals()...)
+	defer stopSignals()
+	ctx, cancel := context.WithCancel(signalContext)
+	defer cancel()
+	if o.UntilStdinCloses {
+		if stdin == nil {
+			stdin = strings.NewReader("")
+		}
+		go func() {
+			_, _ = io.Copy(io.Discard, stdin)
+			cancel()
+		}()
+	}
+	device, err := client.AssistDevice(signalContext, o.Serial)
+	if err != nil {
+		return false, err
+	}
+	client = client.ForAssist(device)
+	identity := deviceIdentity{model: device.Model, hardwareSerial: client.AssistHardwareSerial(signalContext, o.Serial)}
+	screen, err := client.PrimaryDisplay(signalContext, o.Serial)
+	if err != nil {
+		return false, err
+	}
+	listener, err := net.Listen("tcp", o.Listen)
+	if err != nil {
+		return false, apperr.Wrap(apperr.CodeInternal, "Could not listen on the assist address.", false, err)
+	}
+	defer listener.Close()
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return false, err
+	}
+	token := hex.EncodeToString(random[:])
+	addr := listener.Addr().String()
+	info := deviceInfo{Serial: o.Serial, Model: device.Model, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
+	h := newHub(ctx, o, client, info, screen, stderr)
+	server := &http.Server{
+		Handler: h.handler(token), ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 10 * time.Second,
+		WriteTimeout: 5 * time.Second, MaxHeaderBytes: 8 * 1024,
+	}
+	announcement := message{
+		"url": "http://" + addr + "/?token=" + token, "websocket": "ws://" + addr + "/ws?token=" + token,
+		"token": token, "source": "android", "view_only": o.ViewOnly, "codecs": o.codecs, "device": info,
+	}
+	if err := json.NewEncoder(stdout).Encode(announcement); err != nil {
+		return false, err
+	}
+	h.start()
+	defer func() {
+		cancel()
+		_ = server.Close()
+		h.shutdown()
+	}()
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	monitor := make(chan error, 1)
+	go func() { monitor <- h.monitorDevice(identity) }()
+	select {
+	case err := <-served:
+		cancel()
+		<-monitor
+		if !errors.Is(err, http.ErrServerClosed) {
+			return true, err
+		}
+		return true, nil
+	case err := <-monitor:
+		return true, err
+	}
+}
+
+func (h *hub) handler(token string) http.Handler {
+	digest := sha256.Sum256([]byte(token))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.URL.Path != "/" && r.URL.Path != "/ws" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		provided := sha256.Sum256([]byte(r.URL.Query().Get("token")))
+		if subtle.ConstantTimeCompare(provided[:], digest[:]) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(viewerHTML)
+			return
+		}
+		if !h.reserve() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		defer h.unreserve()
+		conn, err := upgrade(w, r)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		v := &viewer{conn: conn, wake: make(chan struct{}, 1)}
+		if !h.join(v) {
+			return
+		}
+		var writerDone = make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			h.writeViewer(v)
+		}()
+		defer func() {
+			h.leave(v)
+			<-writerDone
+		}()
+		for {
+			op, data, err := conn.readMessage()
+			if err != nil {
+				var protocolErr wsError
+				if errors.As(err, &protocolErr) {
+					conn.closeWith(uint16(protocolErr))
+				}
+				return
+			}
+			h.receive(v, op, data, time.Now())
+		}
+	})
+}
+
+type deviceIdentity struct {
+	model, hardwareSerial string
+}
+
+func (id deviceIdentity) matches(current deviceIdentity) bool {
+	if id.hardwareSerial != "" && current.hardwareSerial != "" {
+		return id.hardwareSerial == current.hardwareSerial
+	}
+	return id.model == current.model
+}
+
+func (h *hub) monitorDevice(identity deviceIdentity) error {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-h.ctx.Done():
+			return nil
+		case <-ticker.C:
+			device, err := h.client.AssistDevice(h.ctx, h.config.Serial)
+			if err == nil {
+				current := deviceIdentity{model: device.Model, hardwareSerial: h.client.AssistHardwareSerial(h.ctx, h.config.Serial)}
+				if !identity.matches(current) {
+					err = apperr.New(apperr.CodeDeviceUnreachable, "The ADB device identity changed.", false, nil)
+				}
+			}
+			if h.ctx.Err() != nil {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			screen, err := h.client.PrimaryDisplay(h.ctx, h.config.Serial)
+			if h.ctx.Err() != nil {
+				return nil
+			}
+			if err != nil {
+				h.suspendScreen()
+				continue
+			}
+			h.changeScreen(screen)
+		}
+	}
+}
+
+func (h *hub) log(format string, values ...any) {
+	h.logMu.Lock()
+	defer h.logMu.Unlock()
+	_, _ = fmt.Fprintf(h.stderr, "assist: "+format+"\n", values...)
+}

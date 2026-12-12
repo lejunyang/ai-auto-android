@@ -14,8 +14,8 @@ const commandScript = /\.(sh|ps1)$/;
 const workflow = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 const controlledConfig = /\.(properties|toml)$/;
 const commentableXml = /^(android|protocol)\/.*\.xml$/;
-// 配置用途：设计原型也是受管手写界面，使用 HTML 注释检查其用途说明。
-const prototypeHtml = /^docs\/ui-prototype\/.*\.html$/;
+// 配置用途：设计原型和 assist 查看页都是受管手写界面，使用 HTML 注释检查其用途说明。
+const managedHtml = /^(?:docs\/ui-prototype\/.*|internal\/assist\/viewer)\.html$/;
 
 const isExcluded = (file) =>
   excludedDirectory.test(file) || excludedFile.test(file);
@@ -30,7 +30,7 @@ const isManaged = (file) =>
     || workflow.test(file)
     || controlledConfig.test(file)
     || commentableXml.test(file)
-    || prototypeHtml.test(file)
+    || managedHtml.test(file)
   );
 
 const chinese = /\p{Script=Han}/gu;
@@ -92,7 +92,7 @@ const meaningfulBody = (body, semanticPattern) => {
 };
 
 const commentsFor = (file, content) => {
-  if (file.endsWith(".xml") || prototypeHtml.test(file)) return xmlComments(content);
+  if (file.endsWith(".xml") || managedHtml.test(file)) return xmlComments(content);
   if (file.endsWith(".kt") || file.endsWith(".java")) {
     return kdocComments(content);
   }
