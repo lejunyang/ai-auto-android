@@ -41,6 +41,8 @@ type hub struct {
 	device deviceInfo
 	screen adb.PrimaryDisplay
 	source screenSource
+	// motion 非空时虚拟屏触摸跟手转发，否则松手后合成手势。
+	motion motionSink
 	stderr io.Writer
 	logMu  sync.Mutex
 

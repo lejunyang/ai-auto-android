@@ -17,7 +17,7 @@ aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选�
 | 顺序 | 事项 | 价值 | 难度 | 依赖 | 状态 |
 | --- | --- | --- | --- | --- | --- |
 | P1 | `aactl assist --display N`：浏览器实时查看并操作 helper 虚拟屏 | 高 | 低 | 现有 displayd | 代码与单测已完成，缺设备验收，见 [spec](../.trae/specs/assist-virtual-display/spec.md) |
-| P2 | 按下/移动/抬起分开注入（跟手拖动、多指） | 高 | 中 | P1；displayd 增加注入方法 | 未开始 |
+| P2 | 按下/移动/抬起分开注入（跟手拖动、多指） | 高 | 中 | P1；displayd 增加注入方法 | 单指跟手代码与单测已完成，缺设备验收；多指未做 |
 | P3 | displayd 输出 H.264 流（MediaCodec 接 VirtualDisplay Surface） | 高 | 中 | P1 | 未开始 |
 | P4 | 虚拟屏中文输入（远程 IME 或 UiAutomation 写焦点输入框），收口 N60.10 | 高 | 中 | displayd | 未开始 |
 | P5 | 截图与层级快照加 generation id，动作绑定观察 | 高 | 低 | 无 | 未开始 |
@@ -42,6 +42,9 @@ aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选�
 - displayd 增加 `input.motion`（down/move/up/cancel，带 displayId、pointerId、坐标、时间），在进程内用 `InputManager.injectInputEvent` 并设置 displayId。
 - assist 在 holder 的 `mouse down/move/up` 直接转发，move 按 16ms 合并；断开或 `release` 时补发 cancel，防止按键卡住。
 - 主屏仍走 `input`，保持现状。
+- 实现说明：协议保持 v2，用 `hello.capabilities.motionInjection` 声明；每屏只跟一根手指，没有 pointerId 与时间字段，
+  时间由 helper 用自己的单调时钟取。移动在服务端按“队尾未执行的移动直接改坐标”合并，浏览器端仍约 33ms 节流。
+  旧 helper 没有能力位时 assist 自动退回松手合成。
 
 ### P3 H.264 流
 

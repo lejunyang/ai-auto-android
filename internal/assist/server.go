@@ -142,6 +142,21 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 	if err != nil {
 		return false, err
 	}
+	var live motionSink
+	if o.Display > 0 && !o.ViewOnly {
+		// 跟手注入需要新版 helper；旧 helper 或握手失败时退回松手合成，不影响取帧。
+		motion, err := vdisplay.New(client).OpenMotion(signalContext, o.Serial, o.Display)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "assist: live touch unavailable, gestures are sent on release: %s\n", apperr.Protocol(err).Message)
+		} else {
+			live = motion
+			defer func() {
+				cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer done()
+				_ = motion.Close(cleanup)
+			}()
+		}
+	}
 	listener, err := net.Listen("tcp", o.Listen)
 	if err != nil {
 		return false, apperr.Wrap(apperr.CodeInternal, "Could not listen on the assist address.", false, err)
@@ -153,9 +168,10 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 	}
 	token := hex.EncodeToString(random[:])
 	addr := listener.Addr().String()
-	info := deviceInfo{Serial: o.Serial, Model: device.Model, DisplayID: o.Display, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
+	info := deviceInfo{Serial: o.Serial, Model: device.Model, DisplayID: o.Display, LiveTouch: live != nil, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
 	h := newHub(ctx, o, input, info, screen, stderr)
 	h.source = source
+	h.motion = live
 	server := &http.Server{
 		Handler: h.handler(token), ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 10 * time.Second,
 		WriteTimeout: 5 * time.Second, MaxHeaderBytes: 8 * 1024,

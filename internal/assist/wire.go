@@ -17,9 +17,11 @@ type deviceInfo struct {
 	Model  string `json:"model"`
 	// DisplayID 区分主屏（0）与 helper 虚拟屏会话，宿主据此标注画面来源。
 	DisplayID int `json:"displayId"`
-	Width     int `json:"width"`
-	Height    int `json:"height"`
-	Rotation  int `json:"rotation"`
+	// LiveTouch 表示按下、移动、抬起实时转发到虚拟屏；false 时松手后才合成手势。
+	LiveTouch bool `json:"liveTouch"`
+	Width     int  `json:"width"`
+	Height    int  `json:"height"`
+	Rotation  int  `json:"rotation"`
 }
 
 type message map[string]any

@@ -3,6 +3,7 @@ package assist
 // 功能用途：将人工输入合成为类型化 ADB 动作，并串行执行有界队列中的操作。
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"slices"
@@ -20,6 +21,8 @@ type point struct{ x, y int }
 type touch struct {
 	point
 	down time.Time
+	// last 是跟手模式最后送出的位置，取消手势时沿用它。
+	last point
 }
 type wheel struct {
 	point
@@ -42,6 +45,16 @@ type action struct {
 	from, to  point
 	duration  int
 	key, text string
+	// 跟手模式：motion 是 down/move/up/cancel，gesture 指向所属手势，receipt 是抬起时回执用的手势分类。
+	motion  string
+	gesture *touch
+	receipt *action
+}
+
+// motionSink 是 helper 虚拟屏的跟手注入会话；为空时按松手合成 tap/longpress/swipe。
+type motionSink interface {
+	Send(ctx context.Context, action string, x, y int) error
+	Close(ctx context.Context) error
 }
 
 type queuedInput struct {
@@ -174,6 +187,10 @@ func pixel(p float64, extent int) int {
 }
 
 func (h *hub) mouse(v *viewer, msg viewerMessage, now time.Time) {
+	if h.motion != nil && msg.Action != "wheel" {
+		h.liveMouse(v, msg, now)
+		return
+	}
 	if msg.Action == "move" || (msg.Action == "up" && v.touch == nil) {
 		return
 	}
@@ -200,6 +217,63 @@ func (h *hub) mouse(v *viewer, msg viewerMessage, now time.Time) {
 	default:
 		v.fail("Unsupported mouse action.")
 	}
+}
+
+// liveMouse 把按下、移动、抬起原样排队转发；队尾仍未执行的移动直接改坐标，慢设备上不堆积旧位置。
+func (h *hub) liveMouse(v *viewer, msg viewerMessage, now time.Time) {
+	if msg.Action != "down" && msg.Action != "move" && msg.Action != "up" {
+		v.fail("Unsupported mouse action.")
+		return
+	}
+	if msg.Action != "down" && v.touch == nil {
+		return
+	}
+	if msg.X == nil || msg.Y == nil {
+		v.fail("Expected normalized mouse coordinates.")
+		return
+	}
+	w, height := h.screen.Width, h.screen.Height
+	target := point{pixel(*msg.X, w), pixel(*msg.Y, height)}
+	switch msg.Action {
+	case "down":
+		h.changeHolder(v)
+		h.flushWheel(v)
+		if v.touch != nil {
+			h.cancelTouch(v)
+		}
+		t := &touch{point: target, down: now, last: target}
+		if h.enqueueInput(v, action{name: "motion", motion: "down", from: target, gesture: t}) {
+			v.touch = t
+		}
+	case "move":
+		if target == v.touch.last {
+			return
+		}
+		v.touch.last = target
+		if n := len(h.inputs); n > 0 {
+			tail := &h.inputs[n-1]
+			if tail.viewer == v && tail.motion == "move" && tail.gesture == v.touch {
+				tail.from = target
+				return
+			}
+		}
+		h.enqueueInput(v, action{name: "motion", motion: "move", from: target, gesture: v.touch})
+	case "up":
+		h.flushWheel(v)
+		gesture := finishTouch(*v.touch, target, min(w, height), now)
+		h.forceInput(v, action{name: "motion", motion: "up", from: target, gesture: v.touch, receipt: &gesture})
+		v.touch = nil
+	}
+}
+
+// cancelTouch 为已转发按下的手势补一个取消，绕过队列上限，确保设备上不留悬空手指。
+func (h *hub) cancelTouch(v *viewer) {
+	t := v.touch
+	v.touch = nil
+	if h.motion == nil || t == nil {
+		return
+	}
+	h.forceInput(v, action{name: "motion", motion: "cancel", from: t.last, gesture: t})
 }
 
 func finishTouch(start touch, end point, shortSide int, now time.Time) action {
@@ -251,22 +325,28 @@ func (h *hub) flushWheel(v *viewer) {
 	}
 }
 
-func (h *hub) enqueueInput(v *viewer, a action) {
+func (h *hub) enqueueInput(v *viewer, a action) bool {
 	if len(h.inputs) >= inputLimit {
 		v.fail("The input queue is full.")
-		return
+		return false
 	}
+	h.forceInput(v, a)
+	return true
+}
+
+// forceInput 只用于抬起与取消：它们结束已开始的手势，丢弃会让设备上的手指一直按着。
+func (h *hub) forceInput(v *viewer, a action) {
 	h.inputs = append(h.inputs, queuedInput{viewer: v, action: a})
 	notify(h.inputWake)
 }
 
 func (h *hub) clearInputs(v *viewer) {
-	v.touch = nil
 	if v.wheel != nil {
 		v.wheel.timer.Stop()
 		v.wheel = nil
 	}
 	h.inputs = slices.DeleteFunc(h.inputs, func(a queuedInput) bool { return a.viewer == v })
+	h.cancelTouch(v)
 }
 
 func (h *hub) runInputs() {
@@ -291,6 +371,10 @@ func (h *hub) runInputs() {
 func (h *hub) executeInput(next queuedInput) {
 	serial := h.config.Serial
 	a := next.action
+	if a.name == "motion" {
+		h.executeMotion(next)
+		return
+	}
 	result := message{"type": "input", "action": a.name}
 	var err error
 	switch a.name {
@@ -329,4 +413,41 @@ func (h *hub) executeInput(next queuedInput) {
 	if err != nil && a.name == "text" && apperr.Protocol(err).Code == apperr.CodeInvalidArgument {
 		next.viewer.fail(apperr.Protocol(err).Message)
 	}
+}
+
+// executeMotion 转发一条跟手事件。只有抬起回执手势分类；按下或移动失败时放弃该手势剩余的排队事件并补发取消，避免连串报错。
+func (h *hub) executeMotion(next queuedInput) {
+	a := next.action
+	err := h.motion.Send(h.ctx, a.motion, a.from.x, a.from.y)
+	if a.motion != "move" || err != nil {
+		h.log("input motion %s ok=%t", a.motion, err == nil)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if a.motion == "cancel" {
+		return
+	}
+	if err != nil {
+		if next.viewer.touch == a.gesture {
+			next.viewer.touch = nil
+		}
+		h.inputs = slices.DeleteFunc(h.inputs, func(q queuedInput) bool { return q.gesture == a.gesture })
+		// 抬起已被丢弃；补一个取消，按下若已在设备上生效也不会留下悬空手指。
+		h.forceInput(next.viewer, action{name: "motion", motion: "cancel", from: a.from, gesture: a.gesture})
+		next.viewer.control(message{"type": "input", "action": "motion", "ok": false, "message": apperr.Protocol(err).Message})
+		return
+	}
+	if a.motion != "up" {
+		return
+	}
+	shown := *a.receipt
+	result := message{"type": "input", "action": shown.name, "live": true, "ok": true, "x": shown.from.x, "y": shown.from.y}
+	switch shown.name {
+	case "longpress":
+		result["durationMs"] = shown.duration
+	case "swipe":
+		result["x2"], result["y2"] = shown.to.x, shown.to.y
+		result["durationMs"] = shown.duration
+	}
+	next.viewer.control(result)
 }

@@ -13,8 +13,18 @@
 
 - [x] `docs/assist.md`、`docs/virtual-display.md` 写明 `--display` 用法与限制。
 
+## T2b 跟手注入
+
+- [x] displayd 增加 `input.motion` 与 `motionInjection` 能力位，纯逻辑单测覆盖动作、坐标与手势顺序。
+- [x] Go `vdisplay.Motion` 会话保留 forward，按下前复核 helper 身份；单测覆盖握手次数、能力缺失与所有权。
+- [x] assist 虚拟屏模式跟手转发、移动合并、取消补发与失败收尾；单测用假会话覆盖。
+
+本地无 Android SDK：displayd 源码对 Robolectric 提供的 Android 15 框架 jar 用 javac 编译通过，纯逻辑单测用 JUnit 直接跑通；
+Gradle 构建与 Android lint 只能靠 CI。
+
 ## T3 设备验收
 
 - [ ] 模拟器或授权设备：`display start`、`display create`、`assist --display N` 查看、点按、退出清理。
+- [ ] 同上，拖动时设备上实时跟手；中途切换持有者或断开后，虚拟屏上没有悬空按压。
 
 单测只覆盖参数、所有权与取帧来源；`input -d N` 复用 `adb.Client.WithDisplay` 的既有动作测试，assist 内未单独模拟 ADB 调用。
