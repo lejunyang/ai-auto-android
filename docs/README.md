@@ -13,6 +13,7 @@
 | [安全与分发](security-distribution.md) | 风险模型、Google Play 边界、侧载、签名与校验要求 |
 | [故障排查](troubleshooting.md) | ADB、USB/Wi-Fi、Bridge、选择器和录制错误处理 |
 | [备选方案](alternatives.md) | Shizuku、DPC、设备农场、视觉、getevent、远程 Provider 和 scrcpy |
+| [参考 DD-Remote 的改进方案](dd-remote-improvement-plan.md) | 与 DD-Remote 的差距、P1-P11 优先级、依赖与许可证要求 |
 | [下一阶段任务](next-phase-tasks.md) | N31-N60 的任务级状态、依赖、并行波次和验收证据；早期记录按时序保留 |
 | [动作面扩展追踪](action-surface-tasks.md) | A1-A17 当前能力/出口状态与分 API 设备证据；原始实测段落为历史记录 |
 | [C 端 Agent UI 追踪](consumer-agent-ui-tasks.md) | N56 分项状态及带日期的 UI 迭代记录；历史截图不是最新 APK 证明 |

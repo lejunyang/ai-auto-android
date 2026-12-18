@@ -1,0 +1,67 @@
+# 参考 DD-Remote 的改进方案
+
+基线：main `1416827`（2026-12-12）。参照对象：[DD-Remote](https://github.com/ybblab/DD-Remote) v0.3.2（Apache-2.0）。
+本文是方案与排期，不是验收结论；每一项实施时按 AGENTS.md 另建 change spec，验收证据写进对应 spec。
+
+## 两边差在哪
+
+aaa 的虚拟屏由电脑端 `aactl display start` 经 ADB 以 shell 身份拉起 displayd，画面只有按需 PNG（`display.capture`），
+输入每次走一条 `adb shell input -d N`，`aactl assist` 只看主屏。DD-Remote 是手机自己拿到 shell 身份
+（无线调试自配对、Shizuku、Root、网络 ADB），在进程内硬件编码推流、用 `InputManager` 注入多点触控，并带远程输入法。
+
+aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选、虚拟摄像头、模拟器验收）DD-Remote 没有。
+方向是把 DD-Remote 的引擎能力并进 aaa 的风险门和类型化工具，而不是把 aaa 改成远程桌面。
+
+## 优先级
+
+| 顺序 | 事项 | 价值 | 难度 | 依赖 | 状态 |
+| --- | --- | --- | --- | --- | --- |
+| P1 | `aactl assist --display N`：浏览器实时查看并操作 helper 虚拟屏 | 高 | 低 | 现有 displayd | 本轮实施，见 [spec](../.trae/specs/assist-virtual-display/spec.md) |
+| P2 | 按下/移动/抬起分开注入（跟手拖动、多指） | 高 | 中 | P1；displayd 增加注入方法 | 未开始 |
+| P3 | displayd 输出 H.264 流（MediaCodec 接 VirtualDisplay Surface） | 高 | 中 | P1 | 未开始 |
+| P4 | 虚拟屏中文输入（远程 IME 或 UiAutomation 写焦点输入框），收口 N60.10 | 高 | 中 | displayd | 未开始 |
+| P5 | 截图与层级快照加 generation id，动作绑定观察 | 高 | 低 | 无 | 未开始 |
+| P6 | 手机端自启 displayd（先试 Shizuku，再评估无线调试自配对） | 很高 | 高 | N35 | 未开始 |
+| P7 | 虚拟屏 UiAutomation 语义快照 | 高 | 中 | displayd | 需先在模拟器验证息屏可行性 |
+| P8 | App 白名单、主屏泄漏检查、AppOps 敏感权限提醒 | 中 | 中 | P6 | 未开始 |
+| P9 | LICENSE、NOTICE，拆分 README | 中 | 低 | 需要项目所有者选择许可证 | 待决定 |
+| P10 | 锁屏挂机（VDM `ALWAYS_UNLOCKED`） | 中 | 中 | N59 安全决策，默认关闭 | 待决定 |
+| P11 | 虚拟屏音频回环 | 低 | 中 | 录音授权设计 | 未开始 |
+
+## 各项要点
+
+### P1 assist 支持虚拟屏
+
+- `--display N`（N>0）只接受 helper 拥有的屏；启动和每 2 秒探测都经 `display.list` 核对，屏被关闭就暂停输入并提示，不回退主屏。
+- 画面用 `display.capture` 的 PNG 转 JPEG，复用现有去重、限帧和背压；`screenrecord` 不能录 helper 屏，所以虚拟屏只协商 `jpeg`。
+- 输入复用 `input -d N`，规则与主屏相同（抬起时合成 tap/longpress/swipe）。
+- 公告和 `ready` 的 `device` 增加 `displayId`，宿主据此区分主屏和虚拟屏会话。
+
+### P2 实时注入
+
+- displayd 增加 `input.motion`（down/move/up/cancel，带 displayId、pointerId、坐标、时间），在进程内用 `InputManager.injectInputEvent` 并设置 displayId。
+- assist 在 holder 的 `mouse down/move/up` 直接转发，move 按 16ms 合并；断开或 `release` 时补发 cancel，防止按键卡住。
+- 主屏仍走 `input`，保持现状。
+
+### P3 H.264 流
+
+- displayd 给虚拟屏挂一个 MediaCodec 输入 Surface（参考 DD-Remote `SurfaceTee` 同时喂 ImageReader 与编码器），输出 Annex B 访问单元。
+- 复用 assist 现有 `aad-frame/1`、SPS 解析和关键帧请求；没有 180 秒上限。
+- 新增 helper 协议方法需要升级 displayd 协议版本，并在 `hello.capabilities` 中声明。
+
+### P4 中文输入
+
+- 首选 UiAutomation 在 shell 进程内对指定显示的焦点节点 `ACTION_SET_TEXT`；备选是自带 IME 并设置显示的 IME 策略。
+- isolated 屏没有输入法，UiAutomation 路线不依赖 IME，优先验证。
+
+### P6 手机端自启
+
+- Shizuku 能直接以 shell 身份 `app_process` 启动现有 displayd，改动集中在 App 侧，先做。
+- 无线调试自配对要引入 ADB 配对协议（TLS + SPAKE2）和 libadb/BoringSSL，体量大，P6 第二阶段再评估。
+
+## 借鉴代码的许可证要求
+
+DD-Remote 是 Apache-2.0。复制其代码时保留原文件 `SPDX-FileCopyrightText` 版权行，在改动文件注明修改，
+随分发物附 Apache-2.0 全文，并新建 aaa 自己的 `NOTICE` 带上对应声明（DD-Remote 的 NOTICE 还列出 Jiumi、Droidance、Shizuku 的来源）。
+拷入的英文注释文件要补中文用途注释才能通过 `make comments`。aaa 自身的 LICENSE 由项目所有者决定，本方案不替其选择。
+以上是对许可条款的一般理解，不是法律意见。
