@@ -39,7 +39,11 @@ final class AndroidBackend implements AutoCloseable {
     private Method interactive;
     private String keepAwakeError;
     private long lastActivityUptimeMs;
-    private boolean closed;
+    private volatile boolean closed;
+    // 跟手注入不进全局锁，避免排在 PNG 编码之后；尺寸表与手势表各自线程安全。
+    private final Map<Integer, int[]> motionSizes = new java.util.concurrent.ConcurrentHashMap<>();
+    private final MotionPolicy.Gestures gestures = new MotionPolicy.Gestures();
+    private final MotionInjector injector = new MotionInjector();
     private final int cameraAssociation;
     private final int cameraUser;
     private Context cameraContext;
@@ -118,6 +122,7 @@ final class AndroidBackend implements AutoCloseable {
     Reply execute(Protocol.Request request) throws Exception {
         // 在排队进入全局锁前开始计时，多个关闭请求不得各自再追加完整六秒等待。
         long releaseDeadline = CameraRelease.deadline();
+        if (request.method().equals("input.motion")) return motion(request);
         synchronized (this) {
         if (closed) throw new Protocol.Failure("SHUTTING_DOWN", "helper is stopping");
         Map<String, Object> result;
@@ -128,7 +133,7 @@ final class AndroidBackend implements AutoCloseable {
                             "binaryPng", true, "credentialLockGuard", true,
                             "groupAwakeQuery", Build.VERSION.SDK_INT >= 34,
                             "focusIsolation", Build.VERSION.SDK_INT >= 34,
-                            "virtualCamera", cameraAssociation > 0),
+                            "virtualCamera", cameraAssociation > 0, "motionInjection", true),
                     "limits", Protocol.fields("maxMessageBytes", Policy.MAX_MESSAGE_BYTES,
                             "maxFrameBytes", Policy.MAX_FRAME_BYTES, "maxDisplays", Policy.MAX_DISPLAYS,
                             "minDimension", 128, "maxDimension", 2048, "minDpi", 72, "maxDpi", 640));
@@ -162,6 +167,7 @@ final class AndroidBackend implements AutoCloseable {
                     int id = screen.display.getDisplay().getDisplayId();
                     if (screen.camera != null) screen.actualFlags = screen.display.getDisplay().getFlags();
                     screens.put(id, screen);
+                    motionSizes.put(id, new int[] {screen.width, screen.height});
                     keepAwake();
                     result = screen.describe(id, false);
                 } catch (Exception error) {
@@ -194,6 +200,7 @@ final class AndroidBackend implements AutoCloseable {
                 Screen screen = owned(request.displayId());
                 // BUSY时保留原编号和容量；显示已移除，只有相机资源仍待回调排空。
                 if (screen.camera == null) screens.remove(request.displayId());
+                motionSizes.remove(request.displayId()); gestures.forget(request.displayId());
                 screen.close(releaseDeadline); screens.remove(request.displayId());
                 result = Protocol.fields("displayId", request.displayId(), "closed", true);
             }
@@ -216,6 +223,23 @@ final class AndroidBackend implements AutoCloseable {
         }
         return new Reply(result, null);
         }
+    }
+
+    // 只接受本进程拥有的虚拟屏；按下前检查凭据锁，锁定时不向任何屏注入新手势。
+    private Reply motion(Protocol.Request request) throws Exception {
+        if (closed) throw new Protocol.Failure("SHUTTING_DOWN", "helper is stopping");
+        int[] size = motionSizes.get(request.displayId());
+        if (size == null) throw new Protocol.Failure("DISPLAY_NOT_FOUND", "display is not owned by this helper");
+        MotionPolicy.bounds(request.x(), request.y(), size[0], size[1]);
+        if (request.action().equals("down") && credentialLocked())
+            throw new Protocol.Failure("DEVICE_LOCKED", "device is credential locked");
+        MotionPolicy.Step step = gestures.step(request.displayId(), request.action(), SystemClock.uptimeMillis());
+        if (step.cancelDownTime() != null)
+            injector.inject(request.displayId(), "cancel", step.cancelDownTime(), request.x(), request.y());
+        if (step.inject())
+            injector.inject(request.displayId(), request.action(), step.downTime(), request.x(), request.y());
+        return new Reply(Protocol.fields("displayId", request.displayId(), "action", request.action(),
+                "injected", step.inject()), null);
     }
 
     private Screen owned(int id) throws Protocol.Failure {
@@ -260,6 +284,7 @@ final class AndroidBackend implements AutoCloseable {
 
     private synchronized void close(long deadline) throws Exception {
         if (closed) return;
+        motionSizes.clear(); gestures.clear();
         List<CameraRelease.CloseAction> releases = new ArrayList<>();
         for (var entry : new ArrayList<>(screens.entrySet())) {
             releases.add(until -> {

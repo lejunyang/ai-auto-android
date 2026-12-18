@@ -37,6 +37,16 @@ public class ProtocolTest {
         for (String method : new String[]{"display.close", "display.capture"})
             assertEquals(4, read("{\"id\":1,\"method\":\"" + method + "\",\"displayId\":4}\n").displayId());
     }
+    @Test public void parsesMotion() throws Exception {
+        var r = read("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"move\",\"x\":10,\"y\":20}\n");
+        assertEquals("input.motion", r.method()); assertEquals(4, r.displayId());
+        assertEquals("move", r.action()); assertEquals(10, r.x()); assertEquals(20, r.y());
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"press\",\"x\":10,\"y\":20}\n", "INVALID_ARGUMENT");
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":10}\n", "INVALID_REQUEST");
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":1,\"x\":10,\"y\":20}\n", "INVALID_REQUEST");
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":-1,\"y\":20}\n", "INVALID_REQUEST");
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":1,\"y\":2,\"pointer\":1}\n", "INVALID_REQUEST");
+    }
     @Test public void rejectsUnknownMethod() throws Exception {
         rejects("{\"id\":1,\"method\":\"exec\"}\n", "UNKNOWN_METHOD");
     }

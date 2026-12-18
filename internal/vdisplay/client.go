@@ -239,56 +239,79 @@ func (c *Client) wire(ctx context.Context, port int, method string, fields map[s
 	return body, nil
 }
 
-func (c *Client) call(ctx context.Context, serial, method string, fields map[string]any, out any) (body []byte, returnErr error) {
+// connect 校验进程身份、建立 forward 并完成握手；失败时自行移除 forward，成功时由调用方移除。
+func (c *Client) connect(ctx context.Context, serial string) (state adb.DisplaydState, fwd adb.Forward, hello Hello, returnErr error) {
 	if err := adb.ValidateSerial(serial); err != nil {
-		return nil, err
+		return state, fwd, hello, err
 	}
 	state, err := c.host.InspectDisplayd(ctx, serial)
 	if err != nil {
-		return nil, err
+		return state, fwd, hello, err
 	}
 	if state.PID <= 0 || !state.Bound {
-		return nil, apperr.New(apperr.CodeDisplaydNotRunning, "displayd is not running; use aactl display start --device SERIAL --helper PATH.", true, nil)
+		return state, fwd, hello, apperr.New(apperr.CodeDisplaydNotRunning, "displayd is not running; use aactl display start --device SERIAL --helper PATH.", true, nil)
 	}
-	fwd, err := c.host.ForwardAbstract(ctx, serial, adb.DisplaydSocket)
+	fwd, err = c.host.ForwardAbstract(ctx, serial, adb.DisplaydSocket)
 	if err != nil {
-		return nil, err
+		return state, fwd, hello, err
 	}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		returnErr = errors.Join(returnErr, c.host.RemoveForward(cleanup, serial, fwd.LocalPort))
+		if returnErr != nil {
+			returnErr = errors.Join(returnErr, c.removeForward(ctx, serial, fwd))
+		}
 	}()
 	// forward 建立后再检查同一 PID 与 inode，避免启动/退出竞态接入抢占者。
-	again, err := c.host.InspectDisplayd(ctx, serial)
-	if err != nil {
-		return nil, err
+	if err = c.sameHelper(ctx, serial, state); err != nil {
+		return state, fwd, hello, err
 	}
-	if again.PID != state.PID || !again.Bound {
-		return nil, apperr.New(apperr.CodeDisplaydIdentity, "Helper identity changed while forwarding.", false, nil)
-	}
-	var hello Hello
 	if _, err = c.wire(ctx, fwd.LocalPort, "hello", nil, &hello); err != nil {
-		return nil, err
+		return state, fwd, hello, err
 	}
 	if hello.ProtocolVersion != 2 {
-		return nil, apperr.New(apperr.CodeVersionMismatch, "displayd protocol v2 is required; rebuild and restart the helper.", false, nil)
+		return state, fwd, hello, apperr.New(apperr.CodeVersionMismatch, "displayd protocol v2 is required; rebuild and restart the helper.", false, nil)
 	}
 	if !hello.Supported || hello.APILevel < 33 {
-		return nil, apperr.New(apperr.CodeUnsupportedAPI, "Virtual displays require API 33+.", false, nil)
+		return state, fwd, hello, apperr.New(apperr.CodeUnsupportedAPI, "Virtual displays require API 33+.", false, nil)
 	}
 	limits := map[string]int{"maxMessageBytes": maxMessage, "maxFrameBytes": maxFrame, "maxDisplays": 2, "minDimension": 128, "maxDimension": 2048, "minDpi": 72, "maxDpi": 640}
 	if hello.APILevel != state.APILevel || !hello.Capabilities["binaryPng"] || !hello.Capabilities["credentialLockGuard"] || !hello.Capabilities["virtualDisplay"] || hello.Capabilities["groupAwakeQuery"] != (state.APILevel >= 34) || hello.Capabilities["focusIsolation"] != (state.APILevel >= 34) {
-		return nil, protocolError("Unexpected helper API or capabilities.")
+		return state, fwd, hello, protocolError("Unexpected helper API or capabilities.")
 	}
 	for key, value := range limits {
 		if hello.Limits[key] != value {
-			return nil, protocolError("Unexpected helper protocol limits.")
+			return state, fwd, hello, protocolError("Unexpected helper protocol limits.")
 		}
 	}
 	if hello.Capabilities["virtualCamera"] && (hello.VirtualCameraUser < 0 || hello.VirtualCameraUser > 2147483647) {
-		return nil, protocolError("Invalid virtual camera startup user")
+		return state, fwd, hello, protocolError("Invalid virtual camera startup user")
 	}
+	return state, fwd, hello, nil
+}
+
+// sameHelper 确认 forward 两端仍是同一个已绑定套接字的 helper 进程。
+func (c *Client) sameHelper(ctx context.Context, serial string, state adb.DisplaydState) error {
+	again, err := c.host.InspectDisplayd(ctx, serial)
+	if err != nil {
+		return err
+	}
+	if again.PID != state.PID || !again.Bound {
+		return apperr.New(apperr.CodeDisplaydIdentity, "Helper identity changed while forwarding.", false, nil)
+	}
+	return nil
+}
+
+func (c *Client) removeForward(ctx context.Context, serial string, fwd adb.Forward) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return c.host.RemoveForward(cleanup, serial, fwd.LocalPort)
+}
+
+func (c *Client) call(ctx context.Context, serial, method string, fields map[string]any, out any) (body []byte, returnErr error) {
+	_, fwd, hello, err := c.connect(ctx, serial)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { returnErr = errors.Join(returnErr, c.removeForward(ctx, serial, fwd)) }()
 	if method == "hello" {
 		*out.(*Hello) = hello
 		return nil, nil

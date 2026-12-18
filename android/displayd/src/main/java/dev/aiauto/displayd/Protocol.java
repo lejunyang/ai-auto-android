@@ -13,7 +13,8 @@ import java.util.Set;
 
 /** 功能用途：定义有界线协议的纯逻辑入口，避免单测依赖 Android 的 JSON 桩。 */
 final class Protocol {
-    record Request(int id, String method, int width, int height, int dpi, int displayId, String focus, String camera, String path) {}
+    record Request(int id, String method, int width, int height, int dpi, int displayId, String focus, String camera, String path,
+            String action, int x, int y) {}
 
     static final class Failure extends Exception {
         final String code;
@@ -50,6 +51,7 @@ final class Protocol {
             }
             case "camera.setImage" -> expected = Set.of("id", "method", "displayId", "path");
             case "display.close", "display.capture" -> expected = Set.of("id", "method", "displayId");
+            case "input.motion" -> expected = Set.of("id", "method", "displayId", "action", "x", "y");
             default -> throw new Failure("UNKNOWN_METHOD", "method is not supported");
         }
         if (!fields.keySet().equals(expected)) throw invalid();
@@ -73,8 +75,15 @@ final class Protocol {
             if (!(fields.get("path") instanceof String)) throw invalid();
             path = (String) fields.get("path"); CameraPolicy.path(path);
         }
+        String action = "";
+        int x = 0, y = 0;
+        if (method.equals("input.motion")) {
+            if (!(fields.get("action") instanceof String)) throw invalid();
+            action = MotionPolicy.action((String) fields.get("action"));
+            x = integer(fields, "x"); y = integer(fields, "y");
+        }
         if (fields.containsKey("displayId")) displayId = integer(fields, "displayId");
-        return new Request(id, method, width, height, dpi, displayId, focus, camera, path);
+        return new Request(id, method, width, height, dpi, displayId, focus, camera, path, action, x, y);
     }
 
     private static int integer(Map<String, Object> fields, String key) throws Failure {

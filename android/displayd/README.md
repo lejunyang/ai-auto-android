@@ -77,6 +77,7 @@ JSON 字符串接受标准转义。
 | `display.list` | `displays:[{displayId,width,height,dpi,focus,focusIsolated}]` |
 | `display.close`, `displayId:int` | `displayId:int`, `closed:true` |
 | `display.capture`, `displayId:int` | `displayId:int`, `width:int`, `height:int`, `format:"png"`, `bytes:int`，随后是恰好 `bytes` 字节 PNG |
+| `input.motion`, `displayId:int`, `action:"down"|"move"|"up"|"cancel"`, `x:int`, `y:int` | `displayId:int`, `action:string`, `injected:bool` |
 | `status` | `credentialLocked:bool`、`displays:[{displayId,width,height,dpi,focus,focusIsolated,state,displayGroupId,groupAwake}]`、`keepAwakeIntervalMs:2000`、`lastActivityUptimeMs:int`、`keepAwakeError:string|null` |
 | `shutdown` | `stopped:true` |
 
@@ -87,6 +88,7 @@ JSON 字符串接受标准转义。
 {"id":2,"method":"display.create","width":720,"height":1280,"dpi":240,"focus":"isolated"}
 {"id":3,"method":"display.list"}
 {"id":4,"method":"display.capture","displayId":2}
+{"id":5,"method":"input.motion","displayId":2,"action":"down","x":360,"y":640}
 {"id":5,"method":"status"}
 {"id":6,"method":"display.close","displayId":2}
 {"id":7,"method":"shutdown"}
@@ -97,10 +99,22 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 调用方应先检查协议版本与上限再分配读取缓冲，不根据 EOF 判断帧长度。
 
 `hello.capabilities` 包含 `virtualDisplay`（API 33+）、`binaryPng:true`、
-`credentialLockGuard:true`、`groupAwakeQuery`（API 34+）、`focusIsolation`（API 34+）；`limits` 包含
+`credentialLockGuard:true`、`groupAwakeQuery`（API 34+）、`focusIsolation`（API 34+）、
+`motionInjection:true`；`limits` 包含
 `maxMessageBytes`、`maxFrameBytes`、`maxDisplays`、`minDimension`、`maxDimension`、
 `minDpi`、`maxDpi`，值与预算表一致。API <33 可调用 `hello` 并得到
 `supported:false`；`display.create` 返回 `UNSUPPORTED_API`。
+
+`input.motion` 是跟手触摸注入：每个请求仍是一次连接一条消息，按下、移动、抬起分别发送。
+它不进入取帧所用的全局锁，避免排在 PNG 编码之后。约束如下：
+
+- 只接受本进程拥有的虚拟屏，主屏 0 与已关闭的屏返回 `DISPLAY_NOT_FOUND`。
+- `x`、`y` 必须落在该屏宽高之内，否则 `INVALID_ARGUMENT`。
+- 每块屏只跟一根手指。`move`/`up` 没有进行中的手势时返回 `INVALID_ARGUMENT`；
+  新的 `down` 会先给未结束的旧手势注入取消；没有手势时的 `cancel` 成功但 `injected:false`。
+- `down` 前检查凭据锁，锁定时返回 `DEVICE_LOCKED`；移动和抬起不重复检查，避免每帧多次查询。
+- 事件以异步模式注入，`injected:true` 只表示框架接受了事件，不表示应用已经处理。
+- 关闭屏或停止 helper 会丢弃该屏的手势状态，不补发抬起。
 
 摄像头扩展保留协议 v2。`capabilities.virtualCamera` 表示本次启动是否显式启用入口，
 不表示 GPU 或系统服务已经通过实际出流验收；`virtualCameraUser` 返回启动用户用于精确停止清理。
@@ -169,7 +183,7 @@ API 34+ 的 `groupAwake` 来自 `IPowerManager.isDisplayInteractive(displayId)`�
 | --- | --- |
 | `INVALID_REQUEST` | JSON、字段集合、字段类型或整数字面量非法 |
 | `UNKNOWN_METHOD` | 方法不属于固定集合 |
-| `INVALID_ARGUMENT` | 宽高/dpi 超范围，或 focus 不属于 isolated/steal |
+| `INVALID_ARGUMENT` | 宽高/dpi 超范围，focus 不属于 isolated/steal，或触摸动作、坐标、手势顺序非法 |
 | `MESSAGE_TOO_LARGE` | 请求行或响应头超预算；拒绝后关闭连接，不继续读超长输入 |
 | `FRAME_TOO_LARGE` | PNG 编码超预算；不发送任何帧体 |
 | `VIRTUAL_CAMERA_BUSY` | 活动流6秒未排空；Go标记retryable=true/CLI退出4，先由操作员释放应用相机再重试close/stop，禁止kill helper |
