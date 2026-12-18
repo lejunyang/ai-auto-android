@@ -170,6 +170,19 @@ class BridgeDispatcherTest {
     }
 
     @Test
+    fun `window list toast and text insert methods reach the handler after authentication`() {
+        hello()
+        val token = openSession()
+        listOf("ui.windows", "ui.transientMessages", "text.insert").forEach { method ->
+            val response = dispatch(method, buildJsonObject {}, token)
+
+            assertEquals(method, response.result()["method"]?.jsonPrimitive?.content)
+            assertEquals(method, handler.lastMethod)
+        }
+        assertEquals(3, handler.calls)
+    }
+
+    @Test
     fun `session close revokes token`() {
         hello()
         val token = openSession()
