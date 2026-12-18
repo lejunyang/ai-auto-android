@@ -13,6 +13,8 @@
 | [安全与分发](security-distribution.md) | 风险模型、Google Play 边界、侧载、签名与校验要求 |
 | [故障排查](troubleshooting.md) | ADB、USB/Wi-Fi、Bridge、选择器和录制错误处理 |
 | [备选方案](alternatives.md) | Shizuku、DPC、设备农场、视觉、getevent、远程 Provider 和 scrcpy |
+| [安装](installation.md) | 完整包与精简包、ADB 选择、无线调试、源码构建、App 安装 |
+| [MCP 配置](mcp.md) | 客户端配置、远程主机、能力边界 |
 | [开发与验证](development.md) | 工具链、osdk 安装与许可证同意、Windows、发布打包 |
 | [DD-Remote 改进项设备验收](dd-remote-acceptance.md) | 虚拟屏查看、跟手触摸、H.264、中文输入与界面代号的逐条真机验收 |
 | [参考 DD-Remote 的改进方案](dd-remote-improvement-plan.md) | 与 DD-Remote 的差距、P1-P11 优先级、依赖与许可证要求 |
@@ -41,8 +43,8 @@
 | [Unity Capture verdict](unity-capture-verdict.md) | Unity 的失败观测；像素格式根因判断已被 OBS 对照实验推翻 |
 | [宿主虚拟摄像头 verdict](host-virtual-camera-verdict.md) | OBS/Unity DirectShow 枚举失败与 PnP 对照；不能外推 Linux/MF |
 
-初次使用从根目录 [README](../README.md) 的安装、快速开始、MCP 配置、Skills
-路径和 Android 权限开始。实现约束以
+初次使用先读根目录 [README](../README.md)，再按需看[安装](installation.md)、[MCP 配置](mcp.md)
+和[安全与分发](security-distribution.md)中的 App 权限与 MVP 限制。实现约束以
 [`spec.md`](../.trae/specs/build-ai-android-automation-mvp/spec.md) 为准，
 任务完成状态见
 [`tasks.md`](../.trae/specs/build-ai-android-automation-mvp/tasks.md)。MVP 后变更以各自独立
