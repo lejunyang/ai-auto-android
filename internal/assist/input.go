@@ -133,7 +133,7 @@ func (h *hub) receiveInput(v *viewer, msg viewerMessage, now time.Time) {
 		return
 	}
 	if !h.screenValid {
-		v.fail("The primary screen is temporarily unavailable.")
+		v.fail("The " + h.source.name() + " is temporarily unavailable.")
 		return
 	}
 	var next action

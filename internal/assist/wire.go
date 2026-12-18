@@ -13,11 +13,13 @@ const (
 )
 
 type deviceInfo struct {
-	Serial   string `json:"serial"`
-	Model    string `json:"model"`
-	Width    int    `json:"width"`
-	Height   int    `json:"height"`
-	Rotation int    `json:"rotation"`
+	Serial string `json:"serial"`
+	Model  string `json:"model"`
+	// DisplayID 区分主屏（0）与 helper 虚拟屏会话，宿主据此标注画面来源。
+	DisplayID int `json:"displayId"`
+	Width     int `json:"width"`
+	Height    int `json:"height"`
+	Rotation  int `json:"rotation"`
 }
 
 type message map[string]any

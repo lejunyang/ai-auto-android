@@ -25,6 +25,7 @@ import (
 
 	"github.com/lejunyang/ai-auto-android/internal/adb"
 	"github.com/lejunyang/ai-auto-android/internal/apperr"
+	"github.com/lejunyang/ai-auto-android/internal/vdisplay"
 )
 
 //go:embed viewer.html
@@ -37,7 +38,9 @@ type Options struct {
 	Serial, Listen, BitRate           string
 	ViewOnly, UntilStdinCloses        bool
 	MaxViewers, MaxSize, Quality, FPS int
-	codecs                            []string
+	// Display 为 0 时查看主屏；正整数表示 helper 拥有的虚拟屏。
+	Display int
+	codecs  []string
 }
 
 // ParseOptions 校验所有参数，包含显式 serial 和回环监听边界。
@@ -56,6 +59,7 @@ func ParseOptions(args []string) (Options, error) {
 	flags.StringVar(&o.BitRate, "bit-rate", "4M", "")
 	flags.IntVar(&o.Quality, "quality", 70, "")
 	flags.IntVar(&o.FPS, "fps", 5, "")
+	flags.IntVar(&o.Display, "display", 0, "")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		// flag 的原始错误可能含有命令行上的私有值，公开输出只使用固定提示。
 		return Options{}, invalid("Invalid assist options.")
@@ -82,6 +86,18 @@ func ParseOptions(args []string) (Options, error) {
 			return Options{}, invalid("--codecs must list h264 and/or jpeg without repeats.")
 		}
 		o.codecs = append(o.codecs, codec)
+	}
+	if o.Display < 0 {
+		return Options{}, invalid("--display must be 0 (primary) or a positive helper-owned virtual display ID.")
+	}
+	if o.Display > 0 {
+		// screenrecord 只能录物理屏，helper 虚拟屏只提供 JPEG；显式要求 H.264 时直接拒绝而不是静默降级。
+		codecsSet := false
+		flags.Visit(func(f *flag.Flag) { codecsSet = codecsSet || f.Name == "codecs" })
+		if codecsSet && slices.Contains(o.codecs, videoCodec) {
+			return Options{}, invalid("--codecs h264 is not available for virtual displays; use jpeg.")
+		}
+		o.codecs = []string{jpegCodec}
 	}
 	if o.MaxViewers < 1 || o.MaxSize < 2 || o.FPS < 1 || o.FPS > int(time.Second) ||
 		o.Quality < 1 || o.Quality > 100 || !bitRatePattern.MatchString(o.BitRate) {
@@ -115,7 +131,14 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 	}
 	client = client.ForAssist(device)
 	identity := deviceIdentity{model: device.Model, hardwareSerial: client.AssistHardwareSerial(signalContext, o.Serial)}
-	screen, err := client.PrimaryDisplay(signalContext, o.Serial)
+	var source screenSource = primarySource{client: client, serial: o.Serial}
+	input := client
+	if o.Display > 0 {
+		// 取帧走 helper，输入带 -d N；两者都绑定同一已核对的 ADB 传输。
+		source = virtualSource{displays: vdisplay.New(client), serial: o.Serial, id: o.Display}
+		input = client.WithDisplay(o.Display)
+	}
+	screen, err := source.probe(signalContext)
 	if err != nil {
 		return false, err
 	}
@@ -130,8 +153,9 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 	}
 	token := hex.EncodeToString(random[:])
 	addr := listener.Addr().String()
-	info := deviceInfo{Serial: o.Serial, Model: device.Model, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
-	h := newHub(ctx, o, client, info, screen, stderr)
+	info := deviceInfo{Serial: o.Serial, Model: device.Model, DisplayID: o.Display, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
+	h := newHub(ctx, o, input, info, screen, stderr)
+	h.source = source
 	server := &http.Server{
 		Handler: h.handler(token), ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 10 * time.Second,
 		WriteTimeout: 5 * time.Second, MaxHeaderBytes: 8 * 1024,
@@ -260,7 +284,7 @@ func (h *hub) monitorDevice(identity deviceIdentity) error {
 			if err != nil {
 				return err
 			}
-			screen, err := h.client.PrimaryDisplay(h.ctx, h.config.Serial)
+			screen, err := h.source.probe(h.ctx)
 			if h.ctx.Err() != nil {
 				return nil
 			}

@@ -64,7 +64,7 @@ func (h *hub) captureJPEG(ctx context.Context, screen adb.PrimaryDisplay) {
 	var warned bool
 	for ctx.Err() == nil {
 		before := time.Now()
-		shot, err := h.client.CapturePrimaryPNG(ctx, h.config.Serial, screen)
+		shot, err := h.source.capturePNG(ctx, screen)
 		if err == nil && ctx.Err() == nil {
 			if !h.sameJPEG(shot.SHA256) {
 				w, hgt, data, err := makeJPEG(shot.Bytes, h.config.MaxSize, h.config.Quality)
@@ -106,12 +106,12 @@ func (h *hub) publishJPEG(ctx context.Context, hash string, frame []byte) {
 }
 
 func (h *hub) reportJPEGError() {
-	h.log("could not capture JPEG from the primary display")
+	h.log("could not capture JPEG from the %s", h.source.name())
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for v := range h.viewers {
 		if v.mode == jpegCodec {
-			v.fail("Could not capture the primary display.")
+			v.fail("Could not capture the " + h.source.name() + ".")
 		}
 	}
 }

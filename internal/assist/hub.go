@@ -40,6 +40,7 @@ type hub struct {
 	client *adb.Client
 	device deviceInfo
 	screen adb.PrimaryDisplay
+	source screenSource
 	stderr io.Writer
 	logMu  sync.Mutex
 
@@ -65,6 +66,7 @@ type hub struct {
 func newHub(ctx context.Context, options Options, client *adb.Client, device deviceInfo, screen adb.PrimaryDisplay, stderr io.Writer) *hub {
 	return &hub{
 		ctx: ctx, config: options, client: client, device: device, screen: screen, stderr: stderr,
+		source:  primarySource{client: client, serial: options.Serial},
 		viewers: make(map[*viewer]bool), screenValid: true, codecs: append([]string(nil), options.codecs...),
 		jpegWake: make(chan struct{}, 1), videoWake: make(chan struct{}, 1), keyRequest: make(chan struct{}, 1),
 		inputWake: make(chan struct{}, 1),
@@ -301,7 +303,7 @@ func (h *hub) suspendScreen() {
 	h.screenValid = false
 	h.resetScreen()
 	for v := range h.viewers {
-		v.fail("The primary screen is temporarily unavailable.")
+		v.fail("The " + h.source.name() + " is temporarily unavailable.")
 	}
 	h.updatePipelines()
 }

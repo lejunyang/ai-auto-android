@@ -5,7 +5,13 @@
 ```bash
 aactl assist --device SERIAL
 aactl assist --device SERIAL --view-only --codecs jpeg --until-stdin-closes
+aactl assist --device SERIAL --display 2   # 查看并操作 helper 拥有的虚拟屏 2
 ```
+
+`--display N`（N>0）查看 [displayd](virtual-display.md) 拥有的虚拟屏：先 `aactl display start` 和 `display create`。
+画面来自 helper 的 `display.capture`，只提供 JPEG（显式 `--codecs h264` 报 INVALID_ARGUMENT）；输入以 `input -d N`
+发往该屏，规则和主屏相同。会话每 2 秒经 `display.list` 核对该屏仍归 helper 所有，屏被关闭时暂停画面和输入，不回退主屏。
+公告和 `ready` 的 `device.displayId` 标明来源，主屏为 0。
 
 本机使用时打开首行公告里的 `url`。宿主转发给浏览器时，从同一行取顶层 `websocket` 和 `token`，转发查看页及 WebSocket，并通过宿主自己的授权控制访问。查看页使用相对 WebSocket 地址，可部署到带路径前缀的 HTTPS 代理后。
 
@@ -25,7 +31,7 @@ aactl assist --device SERIAL --view-only --codecs jpeg --until-stdin-closes
 ### 1. 启动约定
 
 ```
-aactl assist --device SERIAL [--listen 127.0.0.1:0] [--view-only] [--max-viewers N]
+aactl assist --device SERIAL [--display N] [--listen 127.0.0.1:0] [--view-only] [--max-viewers N]
              [--codecs h264,jpeg] [--max-size PX] [--bit-rate BPS] [--quality 1..100]
              [--fps N] [--until-stdin-closes]
 ```
@@ -34,7 +40,7 @@ aactl assist --device SERIAL [--listen 127.0.0.1:0] [--view-only] [--max-viewers
   不再打印任何东西，诊断走标准错误）：
 
   ```json
-  {"url":"http://127.0.0.1:41873/?token=TOKEN","websocket":"ws://127.0.0.1:41873/ws?token=TOKEN","token":"TOKEN","source":"android","view_only":false,"codecs":["h264","jpeg"],"device":{"serial":"SERIAL","model":"…","width":1812,"height":2176,"rotation":0}}
+  {"url":"http://127.0.0.1:41873/?token=TOKEN","websocket":"ws://127.0.0.1:41873/ws?token=TOKEN","token":"TOKEN","source":"android","view_only":false,"codecs":["h264","jpeg"],"device":{"serial":"SERIAL","model":"…","displayId":0,"width":1812,"height":2176,"rotation":0}}
   ```
 
   `websocket` 和 `token` 必须在最外层（宿主只读这两个）。这一行**不是** aactl 平时的
@@ -73,7 +79,7 @@ new WebSocket(new URL(`ws?token=${encodeURIComponent(token)}`, location.href.rep
   {"type":"ready","source":"android","os":"android","view_only":false,
    "frames":{"header":"aad-frame/1","codec":"jpeg","codecs":["h264","jpeg"]},
    "mode":{"codec":"jpeg"},
-   "device":{"serial":"…","model":"…","width":1812,"height":2176,"rotation":0}}
+   "device":{"serial":"…","model":"…","displayId":0,"width":1812,"height":2176,"rotation":0}}
   ```
   `frames.codecs` 是这次启动提供的编码；`mode.codec` 是没收到 hello 时用的（jpeg）。
   `device.width/height` 是设备当前方向下的**屏幕像素**（点击坐标用它换算）。
