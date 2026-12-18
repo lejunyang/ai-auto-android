@@ -23,6 +23,8 @@ type touch struct {
 	down time.Time
 	// last 是跟手模式最后送出的位置，取消手势时沿用它。
 	last point
+	// second 是多指跟手时第二根手指的当前位置，未按下为 nil。
+	second *point
 }
 type wheel struct {
 	point
@@ -49,11 +51,14 @@ type action struct {
 	motion  string
 	gesture *touch
 	receipt *action
+	// pointer 是跟手事件的手指编号，0 为主手指，1 为多指时的第二根。
+	pointer int
 }
 
 // motionSink 是 helper 虚拟屏的跟手注入会话；为空时按松手合成 tap/longpress/swipe。
 type motionSink interface {
 	Send(ctx context.Context, action string, x, y int) error
+	SendPointer(ctx context.Context, action string, pointer, x, y int) error
 	Close(ctx context.Context) error
 }
 
@@ -101,7 +106,7 @@ func (h *hub) receive(v *viewer, opcode byte, data []byte, now time.Time) {
 		}
 	case "release":
 		h.clearInputs(v)
-	case "mouse", "tap", "key", "text":
+	case "mouse", "tap", "key", "text", "touch":
 		h.receiveInput(v, msg, now)
 	default:
 		v.fail("Unknown assist message type.")
@@ -153,6 +158,9 @@ func (h *hub) receiveInput(v *viewer, msg viewerMessage, now time.Time) {
 	switch msg.Type {
 	case "mouse":
 		h.mouse(v, msg, now)
+		return
+	case "touch":
+		h.secondTouch(v, msg)
 		return
 	case "tap":
 		if msg.X == nil || msg.Y == nil || !isPixel(*msg.X, h.screen.Width) || !isPixel(*msg.Y, h.screen.Height) {
@@ -252,7 +260,7 @@ func (h *hub) liveMouse(v *viewer, msg viewerMessage, now time.Time) {
 		v.touch.last = target
 		if n := len(h.inputs); n > 0 {
 			tail := &h.inputs[n-1]
-			if tail.viewer == v && tail.motion == "move" && tail.gesture == v.touch {
+			if tail.viewer == v && tail.motion == "move" && tail.gesture == v.touch && tail.pointer == 0 {
 				tail.from = target
 				return
 			}
@@ -260,9 +268,60 @@ func (h *hub) liveMouse(v *viewer, msg viewerMessage, now time.Time) {
 		h.enqueueInput(v, action{name: "motion", motion: "move", from: target, gesture: v.touch})
 	case "up":
 		h.flushWheel(v)
+		// 主手指先抬起时，先把仍按着的第二根手指抬起，设备上不留悬空手指，回执仍按主手指分类。
+		if second := v.touch.second; second != nil {
+			h.forceInput(v, action{name: "motion", motion: "up", from: *second, gesture: v.touch, pointer: 1})
+			v.touch.second = nil
+		}
 		gesture := finishTouch(*v.touch, target, min(w, height), now)
 		h.forceInput(v, action{name: "motion", motion: "up", from: target, gesture: v.touch, receipt: &gesture})
 		v.touch = nil
+	}
+}
+
+// secondTouch 转发多指跟手的第二根手指，只在主手指按着时有效；取消随主手指的整个手势一起发出。
+func (h *hub) secondTouch(v *viewer, msg viewerMessage) {
+	if !h.device.MultiTouch || h.motion == nil {
+		v.fail("Multi-touch is not available for this display.")
+		return
+	}
+	if msg.Action != "down" && msg.Action != "move" && msg.Action != "up" {
+		v.fail("Unsupported touch action.")
+		return
+	}
+	if msg.X == nil || msg.Y == nil {
+		v.fail("Expected normalized touch coordinates.")
+		return
+	}
+	t := v.touch
+	if t == nil || (msg.Action != "down" && t.second == nil) {
+		return
+	}
+	target := point{pixel(*msg.X, h.screen.Width), pixel(*msg.Y, h.screen.Height)}
+	switch msg.Action {
+	case "down":
+		if t.second != nil {
+			return
+		}
+		if h.enqueueInput(v, action{name: "motion", motion: "down", from: target, gesture: t, pointer: 1}) {
+			t.second = &target
+		}
+	case "move":
+		if target == *t.second {
+			return
+		}
+		*t.second = target
+		if n := len(h.inputs); n > 0 {
+			tail := &h.inputs[n-1]
+			if tail.viewer == v && tail.motion == "move" && tail.gesture == t && tail.pointer == 1 {
+				tail.from = target
+				return
+			}
+		}
+		h.enqueueInput(v, action{name: "motion", motion: "move", from: target, gesture: t, pointer: 1})
+	case "up":
+		h.forceInput(v, action{name: "motion", motion: "up", from: target, gesture: t, pointer: 1})
+		t.second = nil
 	}
 }
 
@@ -447,9 +506,9 @@ func insertMode(raw json.RawMessage) string {
 // executeMotion 转发一条跟手事件。只有抬起回执手势分类；按下或移动失败时放弃该手势剩余的排队事件并补发取消，避免连串报错。
 func (h *hub) executeMotion(next queuedInput) {
 	a := next.action
-	err := h.motion.Send(h.ctx, a.motion, a.from.x, a.from.y)
+	err := h.motion.SendPointer(h.ctx, a.motion, a.pointer, a.from.x, a.from.y)
 	if a.motion != "move" || err != nil {
-		h.log("input motion %s ok=%t", a.motion, err == nil)
+		h.log("input motion %s pointer=%d ok=%t", a.motion, a.pointer, err == nil)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -466,7 +525,7 @@ func (h *hub) executeMotion(next queuedInput) {
 		next.viewer.control(message{"type": "input", "action": "motion", "ok": false, "message": apperr.Protocol(err).Message})
 		return
 	}
-	if a.motion != "up" {
+	if a.motion != "up" || a.receipt == nil {
 		return
 	}
 	shown := *a.receipt

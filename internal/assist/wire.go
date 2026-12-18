@@ -21,9 +21,11 @@ type deviceInfo struct {
 	LiveTouch bool `json:"liveTouch"`
 	// UnicodeText 表示虚拟屏上的中文等非 ASCII 文字经 App 无障碍服务插入；false 时只支持 ASCII。
 	UnicodeText bool `json:"unicodeText"`
-	Width       int  `json:"width"`
-	Height      int  `json:"height"`
-	Rotation    int  `json:"rotation"`
+	// MultiTouch 表示跟手模式可以同时转发第二根手指（`touch` 消息，pointer 1），用于捏合等双指手势。
+	MultiTouch bool `json:"multiTouch"`
+	Width      int  `json:"width"`
+	Height     int  `json:"height"`
+	Rotation   int  `json:"rotation"`
 }
 
 type message map[string]any

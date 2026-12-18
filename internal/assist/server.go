@@ -198,6 +198,7 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 		return false, err
 	}
 	var live motionSink
+	multiTouch := false
 	if o.Display > 0 && !o.ViewOnly {
 		// 跟手注入需要新版 helper；旧 helper 或握手失败时退回松手合成，不影响取帧。
 		motion, err := vdisplay.New(client).OpenMotion(signalContext, o.Serial, o.Display)
@@ -205,6 +206,7 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 			_, _ = fmt.Fprintf(stderr, "assist: live touch unavailable, gestures are sent on release: %s\n", apperr.Protocol(err).Message)
 		} else {
 			live = motion
+			multiTouch = motion.MultiTouch
 			defer func() {
 				cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				defer done()
@@ -232,7 +234,7 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 	}
 	token := hex.EncodeToString(random[:])
 	addr := listener.Addr().String()
-	info := deviceInfo{Serial: o.Serial, Model: device.Model, DisplayID: o.Display, LiveTouch: live != nil, UnicodeText: unicode != nil, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
+	info := deviceInfo{Serial: o.Serial, Model: device.Model, DisplayID: o.Display, LiveTouch: live != nil, UnicodeText: unicode != nil, MultiTouch: multiTouch, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
 	h := newHub(ctx, o, input, info, screen, stderr)
 	h.source = source
 	h.motion = live

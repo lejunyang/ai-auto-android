@@ -19,7 +19,8 @@ helper 声明 `motionInjection` 时，虚拟屏的触摸改为跟手：按下、
 设备上能看到拖动过程；排队中尚未执行的移动只保留最新位置。持有者切换、`release`、观看者断开或换屏时补发取消，
 不留悬空手指；按下或移动失败时放弃这次手势的剩余事件并补发取消。抬起后的回执仍按 tap/longpress/swipe 分类，多带
 `live:true`。旧 helper 没有该能力时打印一行提示，退回“松手后用 `input -d N` 合成”。滚轮、按键和文字不变。
-`device.liveTouch` 标明当前是哪种方式；主屏和 `--view-only` 始终为 false。
+`device.liveTouch` 标明当前是哪种方式；主屏和 `--view-only` 始终为 false。helper 另声明 `multiTouch` 时
+`device.multiTouch` 为 true，触屏浏览器上主手指按着时的第二根手指也实时转发，可以捏合缩放。
 
 虚拟屏上输入中文等非 ASCII 文字需要先 `aactl bridge open` 建立 App Bridge 会话，且 App 无障碍服务已开启、
 目标应用在白名单内。启动时 Bridge 声明 `text.insert` 则 `device.unicodeText` 为 true：非 ASCII 文字经
@@ -54,7 +55,7 @@ aactl assist --device SERIAL [--display N] [--listen 127.0.0.1:0] [--view-only] 
   不再打印任何东西，诊断走标准错误）：
 
   ```json
-  {"url":"http://127.0.0.1:41873/?token=TOKEN","websocket":"ws://127.0.0.1:41873/ws?token=TOKEN","token":"TOKEN","source":"android","view_only":false,"codecs":["h264","jpeg"],"device":{"serial":"SERIAL","model":"…","displayId":0,"liveTouch":false,"unicodeText":false,"width":1812,"height":2176,"rotation":0}}
+  {"url":"http://127.0.0.1:41873/?token=TOKEN","websocket":"ws://127.0.0.1:41873/ws?token=TOKEN","token":"TOKEN","source":"android","view_only":false,"codecs":["h264","jpeg"],"device":{"serial":"SERIAL","model":"…","displayId":0,"liveTouch":false,"unicodeText":false,"multiTouch":false,"width":1812,"height":2176,"rotation":0}}
   ```
 
   `websocket` 和 `token` 必须在最外层（宿主只读这两个）。这一行**不是** aactl 平时的
@@ -93,7 +94,7 @@ new WebSocket(new URL(`ws?token=${encodeURIComponent(token)}`, location.href.rep
   {"type":"ready","source":"android","os":"android","view_only":false,
    "frames":{"header":"aad-frame/1","codec":"jpeg","codecs":["h264","jpeg"]},
    "mode":{"codec":"jpeg"},
-   "device":{"serial":"…","model":"…","displayId":0,"liveTouch":false,"unicodeText":false,"width":1812,"height":2176,"rotation":0}}
+   "device":{"serial":"…","model":"…","displayId":0,"liveTouch":false,"unicodeText":false,"multiTouch":false,"width":1812,"height":2176,"rotation":0}}
   ```
   `frames.codecs` 是这次启动提供的编码；`mode.codec` 是没收到 hello 时用的（jpeg）。
   `device.width/height` 是设备当前方向下的**屏幕像素**（点击坐标用它换算）。
@@ -154,6 +155,9 @@ h264 关键帧的负载是 SPS + PPS + IDR（都带起始码），其它帧是�
   - 位移同上，按住 500 毫秒以上 → 长按，时长取实际按住的时间（上限 5000 毫秒）；
   - 其它 → 从按下点滑到抬起点，时长取实际时间，夹在 80..3000 毫秒。
   没有 `down` 的 `move` / `up` 忽略；`button` 等其它字段忽略。
+- `{"type":"touch","action":"down","x":0.6,"y":0.5}`、`"move"`、`"up"`：跟手模式下的第二根手指，只在
+  `device.multiTouch` 为 true 且主手指（`mouse`）按着时有效，用于捏合等双指手势。主手指先抬起时服务端先抬起第二根；
+  释放、换持有者或断开时整个手势一起取消。没有多指能力时回 `error`。
 - `{"type":"mouse","action":"wheel","x":0.5,"y":0.5,"dx":0,"dy":120}`：滚轮，换成一次
   以该点为起点的短滑动（`dy > 0` 是内容向下滚，手指向上滑）。连续滚轮合并，不要每个事件
   起一条 adb 命令。

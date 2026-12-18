@@ -17,6 +17,9 @@ type Motion struct {
 	serial  string
 	display int
 
+	// MultiTouch 表示 helper 接受 pointerId，可以同时按下多根手指。
+	MultiTouch bool
+
 	mu     sync.Mutex
 	state  adb.DisplaydState
 	fwd    adb.Forward
@@ -52,11 +55,22 @@ func (c *Client) OpenMotion(ctx context.Context, serial string, id int) (*Motion
 	if !owned {
 		return nil, errorsJoin(apperr.New(apperr.CodeDisplayNotFound, "Display is not owned by this helper.", false, nil), c.removeForward(ctx, serial, fwd))
 	}
-	return &Motion{client: c, serial: serial, display: id, state: state, fwd: fwd}, nil
+	return &Motion{client: c, serial: serial, display: id, state: state, fwd: fwd, MultiTouch: hello.Capabilities["multiTouch"]}, nil
 }
 
 // Send 注入一条触摸事件。每次按下前重新核对 helper 进程身份，防止 helper 重启后坐标落到抢占同名套接字的进程。
 func (m *Motion) Send(ctx context.Context, action string, x, y int) error {
+	return m.SendPointer(ctx, action, 0, x, y)
+}
+
+// SendPointer 注入指定手指的一条触摸事件；pointer 非 0 时要求 helper 声明 multiTouch。旧 helper 只收 0 号手指且不带 pointerId。
+func (m *Motion) SendPointer(ctx context.Context, action string, pointer, x, y int) error {
+	if pointer < 0 || pointer > 9 {
+		return apperr.New(apperr.CodeInvalidArgument, "Touch pointer must be between 0 and 9.", false, nil)
+	}
+	if pointer > 0 && !m.MultiTouch {
+		return apperr.New(apperr.CodeUnsupportedAPI, "This displayd build has no multi-touch; restart it with a newer helper.", false, nil)
+	}
 	switch action {
 	case "down", "move", "up", "cancel":
 	default:
@@ -75,8 +89,12 @@ func (m *Motion) Send(ctx context.Context, action string, x, y int) error {
 			return err
 		}
 	}
+	params := map[string]any{"displayId": m.display, "action": action, "x": x, "y": y}
+	if pointer > 0 {
+		params["pointerId"] = pointer
+	}
 	var result motionResult
-	if _, err := m.client.wire(ctx, m.fwd.LocalPort, "input.motion", map[string]any{"displayId": m.display, "action": action, "x": x, "y": y}, &result); err != nil {
+	if _, err := m.client.wire(ctx, m.fwd.LocalPort, "input.motion", params, &result); err != nil {
 		return err
 	}
 	if result.DisplayID != m.display || result.Action != action || result.Injected == nil {

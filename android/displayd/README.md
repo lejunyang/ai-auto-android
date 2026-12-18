@@ -77,7 +77,7 @@ JSON 字符串接受标准转义。
 | `display.list` | `displays:[{displayId,width,height,dpi,focus,focusIsolated}]` |
 | `display.close`, `displayId:int` | `displayId:int`, `closed:true` |
 | `display.capture`, `displayId:int` | `displayId:int`, `width:int`, `height:int`, `format:"png"`, `bytes:int`，随后是恰好 `bytes` 字节 PNG |
-| `input.motion`, `displayId:int`, `action:"down"|"move"|"up"|"cancel"`, `x:int`, `y:int` | `displayId:int`, `action:string`, `injected:bool` |
+| `input.motion`, `displayId:int`, `action:"down"|"move"|"up"|"cancel"`, `x:int`, `y:int`，可选 `pointerId:0..9` | `displayId:int`, `action:string`, `pointerId:int`, `injected:bool`, `pointers:int` |
 | `display.stream`, `displayId:int`, `bitRate:int` | `displayId:int`, `width:int`, `height:int`, `codec:"h264"`, `format:"annexb"`，随后连接持续输出 H.264 Annex B 字节流 |
 | `status` | `credentialLocked:bool`、`displays:[{displayId,width,height,dpi,focus,focusIsolated,state,displayGroupId,groupAwake}]`、`keepAwakeIntervalMs:2000`、`lastActivityUptimeMs:int`、`keepAwakeError:string|null` |
 | `shutdown` | `stopped:true` |
@@ -101,8 +101,8 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 
 `hello.capabilities` 包含 `virtualDisplay`（API 33+）、`binaryPng:true`、
 `credentialLockGuard:true`、`groupAwakeQuery`（API 34+）、`focusIsolation`（API 34+）、
-`motionInjection:true`、`h264Stream:true`；`limits` 包含
-`maxMessageBytes`、`maxFrameBytes`、`maxDisplays`、`minDimension`、`maxDimension`、
+`motionInjection:true`、`multiTouch:true`、`h264Stream:true`；`limits` 包含
+`maxMessageBytes`、`maxFrameBytes`、`maxDisplays`、`maxPointers`、`minDimension`、`maxDimension`、
 `minDpi`、`maxDpi`，值与预算表一致。API <33 可调用 `hello` 并得到
 `supported:false`；`display.create` 返回 `UNSUPPORTED_API`。
 
@@ -111,8 +111,10 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 
 - 只接受本进程拥有的虚拟屏，主屏 0 与已关闭的屏返回 `DISPLAY_NOT_FOUND`。
 - `x`、`y` 必须落在该屏宽高之内，否则 `INVALID_ARGUMENT`。
-- 每块屏只跟一根手指。`move`/`up` 没有进行中的手势时返回 `INVALID_ARGUMENT`；
-  新的 `down` 会先给未结束的旧手势注入取消；没有手势时的 `cancel` 成功但 `injected:false`。
+- 每块屏一个手势，最多 10 根手指，`pointerId` 缺省为 0（旧客户端不带它，行为不变）。第一根按下注入 DOWN，
+  之后的按下注入 POINTER_DOWN；抬起非最后一根注入 POINTER_UP，最后一根注入 UP；每个事件都带全部手指的当前坐标。
+- 某根手指 `move`/`up` 时它不在手势里返回 `INVALID_ARGUMENT`；已按下的手指再次 `down` 会先给整个旧手势注入取消；
+  `cancel` 取消整个手势，没有手势时成功但 `injected:false`。
 - `down` 前检查凭据锁，锁定时返回 `DEVICE_LOCKED`；移动和抬起不重复检查，避免每帧多次查询。
 - 事件以异步模式注入，`injected:true` 只表示框架接受了事件，不表示应用已经处理。
 - 关闭屏或停止 helper 会丢弃该屏的手势状态，不补发抬起。

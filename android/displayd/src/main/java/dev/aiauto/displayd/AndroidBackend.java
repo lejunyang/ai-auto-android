@@ -137,9 +137,9 @@ final class AndroidBackend implements AutoCloseable {
                             "binaryPng", true, "credentialLockGuard", true,
                             "groupAwakeQuery", Build.VERSION.SDK_INT >= 34,
                             "focusIsolation", Build.VERSION.SDK_INT >= 34,
-                            "virtualCamera", cameraAssociation > 0, "motionInjection", true, "h264Stream", true),
+                            "virtualCamera", cameraAssociation > 0, "motionInjection", true, "multiTouch", true, "h264Stream", true),
                     "limits", Protocol.fields("maxMessageBytes", Policy.MAX_MESSAGE_BYTES,
-                            "maxFrameBytes", Policy.MAX_FRAME_BYTES, "maxDisplays", Policy.MAX_DISPLAYS,
+                            "maxFrameBytes", Policy.MAX_FRAME_BYTES, "maxDisplays", Policy.MAX_DISPLAYS, "maxPointers", MotionPolicy.MAX_POINTERS,
                             "minDimension", 128, "maxDimension", 2048, "minDpi", 72, "maxDpi", 640));
             case "display.create" -> {
                 int flags = Policy.flags(Build.VERSION.SDK_INT, request.focus());
@@ -265,13 +265,13 @@ final class AndroidBackend implements AutoCloseable {
         MotionPolicy.bounds(request.x(), request.y(), size[0], size[1]);
         if (request.action().equals("down") && credentialLocked())
             throw new Protocol.Failure("DEVICE_LOCKED", "device is credential locked");
-        MotionPolicy.Step step = gestures.step(request.displayId(), request.action(), SystemClock.uptimeMillis());
-        if (step.cancelDownTime() != null)
-            injector.inject(request.displayId(), "cancel", step.cancelDownTime(), request.x(), request.y());
-        if (step.inject())
-            injector.inject(request.displayId(), request.action(), step.downTime(), request.x(), request.y());
+        MotionPolicy.Step step = gestures.step(request.displayId(), request.action(), request.pointerId(),
+                request.x(), request.y(), SystemClock.uptimeMillis());
+        if (step.cancel() != null) injector.inject(request.displayId(), step.cancel());
+        if (step.inject()) injector.inject(request.displayId(), step.event());
         return new Reply(Protocol.fields("displayId", request.displayId(), "action", request.action(),
-                "injected", step.inject()), null);
+                "pointerId", request.pointerId(), "injected", step.inject(),
+                "pointers", step.inject() ? step.event().ids().length : 0), null);
     }
 
     private Screen owned(int id) throws Protocol.Failure {

@@ -20,12 +20,17 @@ type sentMotion struct {
 }
 
 type fakeMotion struct {
-	sent []sentMotion
-	fail map[string]error
+	sent     []sentMotion
+	pointers []int
+	fail     map[string]error
 }
 
-func (f *fakeMotion) Send(_ context.Context, action string, x, y int) error {
+func (f *fakeMotion) Send(ctx context.Context, action string, x, y int) error {
+	return f.SendPointer(ctx, action, 0, x, y)
+}
+func (f *fakeMotion) SendPointer(_ context.Context, action string, pointer, x, y int) error {
 	f.sent = append(f.sent, sentMotion{action, x, y})
+	f.pointers = append(f.pointers, pointer)
 	return f.fail[action]
 }
 func (f *fakeMotion) Close(context.Context) error { return nil }
@@ -209,4 +214,64 @@ func TestHelperStreamUsesItsSizeAndRequestsKeys(t *testing.T) {
 	cancel()
 	_ = writer.Close()
 	<-done
+}
+
+// 多指：第二根手指只在主手指按着时转发；主手指先抬起时先抬起第二根，回执仍按主手指分类。
+func TestLiveTouchSecondPointer(t *testing.T) {
+	h, m := liveHub(t)
+	h.device.MultiTouch = true
+	v := testViewer(h)
+	now := time.Now()
+	send(h, v, `{"type":"touch","action":"down","x":0.5,"y":0.5}`, now)
+	if len(h.inputs) != 0 {
+		t.Fatal("second pointer without primary was queued")
+	}
+	send(h, v, `{"type":"mouse","action":"down","x":0.1,"y":0.1}`, now)
+	send(h, v, `{"type":"touch","action":"down","x":0.5,"y":0.5}`, now)
+	send(h, v, `{"type":"touch","action":"move","x":0.6,"y":0.5}`, now)
+	send(h, v, `{"type":"touch","action":"move","x":0.7,"y":0.5}`, now)
+	send(h, v, `{"type":"mouse","action":"move","x":0.2,"y":0.1}`, now)
+	send(h, v, `{"type":"mouse","action":"up","x":0.2,"y":0.1}`, now.Add(300*time.Millisecond))
+	send(h, v, `{"type":"touch","action":"up","x":0.7,"y":0.5}`, now)
+	drain(h)
+	want := []string{"down", "down", "move", "move", "up", "up"}
+	if got := motions(m); len(got) != len(want) {
+		t.Fatalf("sent = %v pointers = %v", got, m.pointers)
+	}
+	for i, action := range want {
+		if m.sent[i].action != action {
+			t.Fatalf("sent = %v", m.sent)
+		}
+	}
+	if want := []int{0, 1, 1, 0, 1, 0}; !slicesEqual(m.pointers, want) {
+		t.Fatalf("pointers = %v, want %v", m.pointers, want)
+	}
+	if m.sent[2] != (sentMotion{"move", 700, 1000}) {
+		t.Fatalf("second pointer moves were not coalesced: %+v", m.sent[2])
+	}
+	if !bytes.Contains(v.queue[len(v.queue)-1].data, []byte(`"action":"swipe"`)) {
+		t.Fatalf("receipt = %s", v.queue[len(v.queue)-1].data)
+	}
+}
+
+func TestSecondPointerRequiresMultiTouch(t *testing.T) {
+	h, _ := liveHub(t)
+	v := testViewer(h)
+	send(h, v, `{"type":"mouse","action":"down","x":0.1,"y":0.1}`, time.Now())
+	send(h, v, `{"type":"touch","action":"down","x":0.5,"y":0.5}`, time.Now())
+	if !bytes.Contains(v.queue[len(v.queue)-1].data, []byte("Multi-touch is not available")) {
+		t.Fatalf("last = %s", v.queue[len(v.queue)-1].data)
+	}
+}
+
+func slicesEqual(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

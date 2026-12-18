@@ -6,7 +6,7 @@ import android.view.InputEvent;
 import android.view.MotionEvent;
 import java.lang.reflect.Method;
 
-/** 功能用途：通过 shell 身份的输入管理器把单指触摸事件直接注入指定虚拟屏，不再为每个事件启动 input 进程。 */
+/** 功能用途：通过 shell 身份的输入管理器把单指或多指触摸事件直接注入指定虚拟屏，不再为每个事件启动 input 进程。 */
 final class MotionInjector {
     // InputManager.INJECT_INPUT_EVENT_MODE_ASYNC：不等待应用消费，跟手延迟只取决于传输。
     private static final int INJECT_ASYNC = 0;
@@ -33,25 +33,28 @@ final class MotionInjector {
         inject = method;
     }
 
-    void inject(int displayId, String action, long downTime, int x, int y) throws Exception {
+    void inject(int displayId, MotionPolicy.Event plan) throws Exception {
         initialize();
-        int code = switch (action) {
-            case "down" -> MotionEvent.ACTION_DOWN;
-            case "move" -> MotionEvent.ACTION_MOVE;
-            case "up" -> MotionEvent.ACTION_UP;
-            default -> MotionEvent.ACTION_CANCEL;
-        };
-        var properties = new MotionEvent.PointerProperties();
-        properties.id = 0;
-        properties.toolType = MotionEvent.TOOL_TYPE_FINGER;
-        var coords = new MotionEvent.PointerCoords();
-        coords.x = x;
-        coords.y = y;
-        coords.pressure = code == MotionEvent.ACTION_DOWN || code == MotionEvent.ACTION_MOVE ? 1f : 0f;
-        coords.size = 1f;
-        MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), code, 1,
-                new MotionEvent.PointerProperties[] {properties}, new MotionEvent.PointerCoords[] {coords},
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        int count = plan.ids().length;
+        int masked = plan.action() & MotionEvent.ACTION_MASK;
+        int lifted = masked == MotionEvent.ACTION_POINTER_UP
+                ? (plan.action() & MotionEvent.ACTION_POINTER_INDEX_MASK) >> MotionEvent.ACTION_POINTER_INDEX_SHIFT : -1;
+        var properties = new MotionEvent.PointerProperties[count];
+        var coords = new MotionEvent.PointerCoords[count];
+        for (int i = 0; i < count; i++) {
+            properties[i] = new MotionEvent.PointerProperties();
+            properties[i].id = plan.ids()[i];
+            properties[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coords[i] = new MotionEvent.PointerCoords();
+            coords[i].x = plan.xs()[i];
+            coords[i].y = plan.ys()[i];
+            // 抬起与取消时不再有压力；POINTER_UP 只有被抬起的那根手指压力为 0。
+            boolean pressed = masked != MotionEvent.ACTION_UP && masked != MotionEvent.ACTION_CANCEL && i != lifted;
+            coords[i].pressure = pressed ? 1f : 0f;
+            coords[i].size = 1f;
+        }
+        MotionEvent event = MotionEvent.obtain(plan.downTime(), SystemClock.uptimeMillis(), plan.action(), count,
+                properties, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
         try {
             setDisplayId.invoke(event, displayId);
             if (!(Boolean) inject.invoke(manager, event, INJECT_ASYNC))

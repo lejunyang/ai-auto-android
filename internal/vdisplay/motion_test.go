@@ -114,3 +114,34 @@ func TestMotionRequiresCapabilityAndOwnership(t *testing.T) {
 	requireCode(t, m.Send(context.Background(), "hover", 1, 1), apperr.CodeInvalidArgument)
 	requireCode(t, m.Send(context.Background(), "down", -1, 1), apperr.CodeInvalidArgument)
 }
+
+// 多指：helper 声明 multiTouch 时 1 号手指带 pointerId；0 号手指不带，保持旧 helper 兼容；没有能力时拒绝 1 号手指。
+func TestMotionSecondPointerNeedsMultiTouch(t *testing.T) {
+	multi := strings.Replace(motionHello, `"motionInjection":true`, `"motionInjection":true,"multiTouch":true`, 1)
+	c, _, requests := scripted(t, multi, ownedSeven)
+	ctx := context.Background()
+	m, err := c.OpenMotion(ctx, "SERIAL", 7)
+	if err != nil || !m.MultiTouch {
+		t.Fatal(err, m)
+	}
+	if err := m.SendPointer(ctx, "down", 0, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := (*requests)[len(*requests)-1]["pointerId"]; ok {
+		t.Fatal("pointer 0 must not send pointerId")
+	}
+	if err := m.SendPointer(ctx, "down", 1, 5, 6); err != nil {
+		t.Fatal(err)
+	}
+	if got := (*requests)[len(*requests)-1]["pointerId"]; got != float64(1) {
+		t.Fatalf("pointerId = %v", got)
+	}
+	requireCode(t, m.SendPointer(ctx, "move", 10, 1, 1), apperr.CodeInvalidArgument)
+
+	single, _, _ := scripted(t, motionHello, ownedSeven)
+	old, err := single.OpenMotion(ctx, "SERIAL", 7)
+	if err != nil || old.MultiTouch {
+		t.Fatal(err)
+	}
+	requireCode(t, old.SendPointer(ctx, "down", 1, 1, 1), apperr.CodeUnsupportedAPI)
+}
