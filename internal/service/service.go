@@ -217,14 +217,16 @@ type ObserveRequest struct {
 
 // ObserveResult 统一表示截图、UIAutomator XML 或无障碍语义树。
 type ObserveResult struct {
-	Device    string            `json:"device"`
-	Kind      string            `json:"kind"`
-	Format    string            `json:"format"`
-	SizeBytes int               `json:"sizeBytes,omitempty"`
-	SHA256    string            `json:"sha256,omitempty"`
-	XML       string            `json:"xml,omitempty"`
-	Image     []byte            `json:"-"`
-	Snapshot  *SemanticSnapshot `json:"snapshot,omitempty"`
+	Device    string `json:"device"`
+	Kind      string `json:"kind"`
+	Format    string `json:"format"`
+	SizeBytes int    `json:"sizeBytes,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	XML       string `json:"xml,omitempty"`
+	// Generation 是层级快照的界面代号，回传给动作的 ExpectGeneration 可在界面变化后拒绝执行。
+	Generation string            `json:"generation,omitempty"`
+	Image      []byte            `json:"-"`
+	Snapshot   *SemanticSnapshot `json:"snapshot,omitempty"`
 }
 
 // SemanticSnapshot 保存有深度上限的无障碍节点树。
@@ -302,6 +304,8 @@ type ActionRequest struct {
 	InputMethod string `json:"inputMethod,omitempty"`
 	// URI 仅 app.deeplink 使用。
 	URI string `json:"uri,omitempty"`
+	// ExpectGeneration 非空时，执行前重新读取同一显示的层级，界面代号不同则以 OBSERVATION_STALE 拒绝，不执行动作。
+	ExpectGeneration string `json:"expectGeneration,omitempty"`
 }
 
 // RecordingListResult 返回经协议校验和脱敏的录制摘要。
@@ -390,6 +394,18 @@ func (s *Service) GetDevice(ctx context.Context, device string) (protocol.Device
 
 // Observe 按观察类型选择直接 ADB 或已建立 Bridge，并严格校验选项组合。
 func (s *Service) Observe(ctx context.Context, request ObserveRequest) (ObserveResult, error) {
+	result, err := s.observe(ctx, request)
+	if err != nil || result.Kind != ObserveHierarchy || result.XML == "" {
+		return result, err
+	}
+	// 代号算不出来（非常规 XML）时不阻止观察，只是不提供代号，调用方无法据此做绑定。
+	if generation, genErr := adb.HierarchyGeneration(result.XML); genErr == nil {
+		result.Generation = generation
+	}
+	return result, nil
+}
+
+func (s *Service) observe(ctx context.Context, request ObserveRequest) (ObserveResult, error) {
 	if err := adb.ValidateSerial(request.Device); err != nil {
 		return ObserveResult{}, err
 	}
@@ -486,6 +502,13 @@ func (s *Service) ExecuteAction(
 ) (adb.ActionResult, error) {
 	if err := adb.ValidateSerial(request.Device); err != nil {
 		return adb.ActionResult{}, err
+	}
+	if request.ExpectGeneration != "" {
+		if err := s.checkGeneration(ctx, request); err != nil {
+			return adb.ActionResult{}, err
+		}
+		// 只核对一次；虚拟屏路由会递归调用 ExecuteAction。
+		request.ExpectGeneration = ""
 	}
 	if request.DisplayID != nil {
 		return s.actionDisplay(ctx, request)
@@ -740,4 +763,19 @@ func unavailable(capability string) error {
 		false,
 		nil,
 	)
+}
+
+// checkGeneration 重新读取动作目标显示的层级，与调用方观察时的界面代号比对；不同则拒绝执行。
+func (s *Service) checkGeneration(ctx context.Context, request ActionRequest) error {
+	if !adb.ValidGeneration(request.ExpectGeneration) {
+		return apperr.New(apperr.CodeInvalidArgument, "expectGeneration must be a generation returned by observe hierarchy.", false, map[string]any{"field": "expectGeneration"})
+	}
+	current, err := s.Observe(ctx, ObserveRequest{Device: request.Device, DisplayID: request.DisplayID, Kind: ObserveHierarchy})
+	if err != nil {
+		return err
+	}
+	if current.Generation != request.ExpectGeneration {
+		return apperr.New(apperr.CodeObservationStale, "The screen changed since it was observed; observe the hierarchy again before acting.", true, map[string]any{"expected": request.ExpectGeneration, "actual": current.Generation})
+	}
+	return nil
 }

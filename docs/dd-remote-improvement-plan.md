@@ -20,7 +20,7 @@ aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选�
 | P2 | 按下/移动/抬起分开注入（跟手拖动、多指） | 高 | 中 | P1；displayd 增加注入方法 | 单指跟手代码与单测已完成，缺设备验收；多指未做 |
 | P3 | displayd 输出 H.264 流（MediaCodec 接 VirtualDisplay Surface） | 高 | 中 | P1 | 代码与单测已完成，缺设备验收 |
 | P4 | 虚拟屏中文输入（远程 IME 或 UiAutomation 写焦点输入框），收口 N60.10 | 高 | 中 | displayd | 按批准方案（Bridge 光标处拼接插入）代码与单测已完成，缺设备验收，见[规格](../.trae/specs/virtual-display-text-input/spec.md) |
-| P5 | 截图与层级快照加 generation id，动作绑定观察 | 高 | 低 | 无 | 未开始 |
+| P5 | 截图与层级快照加 generation id，动作绑定观察 | 高 | 低 | 无 | 层级代号与动作核对已完成（CLI/MCP），截图不带代号，缺设备验收 |
 | P6 | 手机端自启 displayd（先试 Shizuku，再评估无线调试自配对） | 很高 | 高 | N35 | 未开始 |
 | P7 | 虚拟屏 UiAutomation 语义快照 | 高 | 中 | displayd | 需先在模拟器验证息屏可行性 |
 | P8 | App 白名单、主屏泄漏检查、AppOps 敏感权限提醒 | 中 | 中 | P6 | 未开始 |
@@ -60,6 +60,12 @@ aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选�
 
 - 首选 UiAutomation 在 shell 进程内对指定显示的焦点节点 `ACTION_SET_TEXT`；备选是自带 IME 并设置显示的 IME 策略。
 - isolated 屏没有输入法，UiAutomation 路线不依赖 IME，优先验证。
+
+### P5 界面代号
+
+- 实现说明：只给层级快照加代号。截图像素随时钟、动画变化，按像素算代号几乎每次都不同，绑定没有意义；需要绑定截图时，
+  同时取一次层级并用它的代号。代号只看节点的类、id、文字、描述、位置与选中状态，忽略焦点与 `com.android.systemui`。
+- 动作带 `expectGeneration` 时在服务层多做一次同屏 dump 比对，不同返回 `OBSERVATION_STALE` 且不执行；CLI 与 MCP 共用这一处。
 
 ### P6 手机端自启
 

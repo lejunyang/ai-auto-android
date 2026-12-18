@@ -20,6 +20,10 @@ aactl action stop --device SERIAL --package com.example.app --json
 
 这些命令映射到固定的 ADB 参数数组，不提供 shell 命令。
 
+任何动作都可加 `--expect-generation G`（MCP `android_action_execute` 为 `expectGeneration`），G 取自
+`observe hierarchy` 的 `generation`。执行前重新读取同一显示的层级（多一次 dump，约数百毫秒），代号不同则返回
+`OBSERVATION_STALE`（可重试，退出码同动作失败）且不执行；此时重新观察后再决定。
+
 ## MCP 直接动作
 
 使用以下一种受支持的形式调用 `android_action_execute`：

@@ -48,6 +48,8 @@ const (
 	CodeVirtualCameraUnavailable = "VIRTUAL_CAMERA_UNAVAILABLE"
 	CodeVirtualCameraBusy        = "VIRTUAL_CAMERA_BUSY"
 	CodeCameraImageInvalid       = "CAMERA_IMAGE_INVALID"
+	// CodeObservationStale 表示动作绑定的界面代号与执行前重新读取的不一致。
+	CodeObservationStale = "OBSERVATION_STALE"
 )
 
 // ExitSuccess 等常量定义 aactl 对脚本和 Agent 稳定公开的进程退出码。
@@ -128,7 +130,7 @@ func ExitCode(err error) int {
 		return ExitTimeout
 	case CodeCapabilityMissing, CodeVersionMismatch, CodeActionNotAllowed, CodeVirtualCameraNotEnabled, CodeVirtualCameraUnavailable:
 		return ExitUnsupported
-	case CodeActionFailed, CodeSelectorNotFound, CodeSelectorAmbiguous, CodeScriptNotFound, CodeVirtualCameraBusy:
+	case CodeActionFailed, CodeSelectorNotFound, CodeSelectorAmbiguous, CodeScriptNotFound, CodeVirtualCameraBusy, CodeObservationStale:
 		return ExitDevice
 	default:
 		return ExitInternal
