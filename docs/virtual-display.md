@@ -246,3 +246,29 @@ CLI 的 AACTL_ADB_PATH 指向实际 adb.exe；Git Bash 先 export MSYS_NO_PATHCO
 只允许一次性模拟器：steal 回归会设置测试 PIN/超时并在 finally 恢复；输入基线脚本绝不保存网络。
 失败先保存限额脱敏层级、截图、系统分段、实际响应与时间线，再清理。
 制品在忽略的 scripts/emulator/build/ 下，不提交截图、APK 或缓存。
+
+## 状态摘要
+
+以下内容从根 README 移来，未改动。
+
+`N` 使用 create 返回的编号。按显示的层级是窗口列表，`format=uiautomator-windows-xml`；
+普通层级读取的是活动窗口，虚拟屏有焦点时可能返回虚拟屏内容。凭据锁定拒绝取帧；
+组休眠后必须关闭重建，其上应用内容会销毁。已在主屏运行的应用向虚拟屏启动会整体
+移过去。API33 无法查询显示组唤醒状态，真机/OEM 与 API33/34 兼容性尚未验收。
+MCP 已提供四个虚拟屏管理工具，以及带 displayId 的截图/层级和六类既有动作；
+helper 启停仍只有 CLI，App Bridge 尚无多显示出口。focus 默认 isolated，保护主屏输入，
+但虚拟屏没有输入法且主屏息屏时读不到层级；steal 可息屏挂机，会打断主屏输入法。
+API33 两策略均无法隔离；0 明确主屏且不要求 helper。isolated 的 BACK 直接作用于应用，
+空屏返回 DISPLAY_EMPTY；无窗口输出返回 WINDOWS_UNAVAILABLE。helper 协议已升 v2，
+升级前先用旧 CLI 停止 v1 helper，再更新 CLI/helper 并启动。完整参数、选择建议与证据见本页上文。
+
+API35+ 支持的设备可由操作员使用 `display start --virtual-camera`，再用
+`display create ... --camera back` 和 CLI `camera set-image --display N --image PATH`
+指定静态 PNG/JPEG。MCP 创建屏支持可选 `camera:"back"`，启停、图片路径与相机权限
+仍由操作员/用户处理。NX888J/API36 的isolated/fixture/640×480读回、切图和33分钟单流已由集成方与负责人验收；需用户默认设备+虚拟设备两处CAMERA授权。其它档位、steal读回、IME/息屏及自动重连真机效果仍待验，见[虚拟摄像头](virtual-camera.md)。
+操作员可用`display stop --device SERIAL --keep-camera-association`保留关联供重启复用；
+设备将常驻shell伴生关联及既有虚拟CAMERA授权，归还前以不带开关stop移除（无helper也可）。
+b6956单机已验证关联10及虚拟CAMERA授权跨手机/helper重启保留，无新权限框且实际读回；不保证其它ROM或新关联继承，MCP不开放此开关。
+摄像头屏关闭先移除显示、最多等6秒流关闭再注销；VIRTUAL_CAMERA_BUSY时保留helper/关联，
+请操作员让应用释放相机再重试。出流时禁止kill helper；A16系统卡死可能只能由负责人重启恢复。
+2026-11-19集成方以70f8ae3构建在b6956单机验证：close、带开关stop、默认stop三种出流拆除路径各1次未卡死；BUSY实际触发/人工恢复、两屏shutdown及创建残留仍待验，不能外推所有时序安全。

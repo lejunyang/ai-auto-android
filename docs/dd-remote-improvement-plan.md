@@ -24,7 +24,7 @@ aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选�
 | P6 | 手机端自启 displayd（先试 Shizuku，再评估无线调试自配对） | 很高 | 高 | N35 | 未开始 |
 | P7 | 虚拟屏 UiAutomation 语义快照 | 高 | 中 | displayd | 需先在模拟器验证息屏可行性 |
 | P8 | App 白名单、主屏泄漏检查、AppOps 敏感权限提醒 | 中 | 中 | P6 | 未开始 |
-| P9 | LICENSE、NOTICE，拆分 README | 中 | 低 | 需要项目所有者选择许可证 | 待决定 |
+| P9 | LICENSE、NOTICE，拆分 README | 中 | 低 | 需要项目所有者选择许可证 | 已完成：所有者选 Apache-2.0；未借用 DD-Remote 代码，暂不需要 NOTICE；README 拆出开发与虚拟屏状态 |
 | P10 | 锁屏挂机（VDM `ALWAYS_UNLOCKED`） | 中 | 中 | N59 安全决策，默认关闭 | 待决定 |
 | P11 | 虚拟屏音频回环 | 低 | 中 | 录音授权设计 | 未开始 |
 
