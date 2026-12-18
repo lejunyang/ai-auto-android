@@ -18,7 +18,7 @@ aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选�
 | --- | --- | --- | --- | --- | --- |
 | P1 | `aactl assist --display N`：浏览器实时查看并操作 helper 虚拟屏 | 高 | 低 | 现有 displayd | 代码与单测已完成，缺设备验收，见 [spec](../.trae/specs/assist-virtual-display/spec.md) |
 | P2 | 按下/移动/抬起分开注入（跟手拖动、多指） | 高 | 中 | P1；displayd 增加注入方法 | 单指跟手代码与单测已完成，缺设备验收；多指未做 |
-| P3 | displayd 输出 H.264 流（MediaCodec 接 VirtualDisplay Surface） | 高 | 中 | P1 | 未开始 |
+| P3 | displayd 输出 H.264 流（MediaCodec 接 VirtualDisplay Surface） | 高 | 中 | P1 | 代码与单测已完成，缺设备验收 |
 | P4 | 虚拟屏中文输入（远程 IME 或 UiAutomation 写焦点输入框），收口 N60.10 | 高 | 中 | displayd | 未开始 |
 | P5 | 截图与层级快照加 generation id，动作绑定观察 | 高 | 低 | 无 | 未开始 |
 | P6 | 手机端自启 displayd（先试 Shizuku，再评估无线调试自配对） | 很高 | 高 | N35 | 未开始 |
@@ -51,6 +51,10 @@ aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选�
 - displayd 给虚拟屏挂一个 MediaCodec 输入 Surface（参考 DD-Remote `SurfaceTee` 同时喂 ImageReader 与编码器），输出 Annex B 访问单元。
 - 复用 assist 现有 `aad-frame/1`、SPS 解析和关键帧请求；没有 180 秒上限。
 - 新增 helper 协议方法需要升级 displayd 协议版本，并在 `hello.capabilities` 中声明。
+- 实现说明：协议仍为 v2，改用 `hello.capabilities.h264Stream` 声明，旧客户端不受影响。`display.stream` 回一行流头后
+  在同一连接上持续写 Annex B，客户端写 `k` 请求关键帧、关闭连接结束推流。推流期间 `VideoTee` 用 GL 把画面同时绘制到
+  ImageReader 与编码器，`display.capture` 照常可用；结束后虚拟屏 Surface 换回 ImageReader。每屏同时只允许一路推流，
+  camera 屏不支持。凭据锁或安全窗口出现时推流在 1 秒内停止。
 
 ### P4 中文输入
 

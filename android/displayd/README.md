@@ -78,6 +78,7 @@ JSON 字符串接受标准转义。
 | `display.close`, `displayId:int` | `displayId:int`, `closed:true` |
 | `display.capture`, `displayId:int` | `displayId:int`, `width:int`, `height:int`, `format:"png"`, `bytes:int`，随后是恰好 `bytes` 字节 PNG |
 | `input.motion`, `displayId:int`, `action:"down"|"move"|"up"|"cancel"`, `x:int`, `y:int` | `displayId:int`, `action:string`, `injected:bool` |
+| `display.stream`, `displayId:int`, `bitRate:int` | `displayId:int`, `width:int`, `height:int`, `codec:"h264"`, `format:"annexb"`，随后连接持续输出 H.264 Annex B 字节流 |
 | `status` | `credentialLocked:bool`、`displays:[{displayId,width,height,dpi,focus,focusIsolated,state,displayGroupId,groupAwake}]`、`keepAwakeIntervalMs:2000`、`lastActivityUptimeMs:int`、`keepAwakeError:string|null` |
 | `shutdown` | `stopped:true` |
 
@@ -100,7 +101,7 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 
 `hello.capabilities` 包含 `virtualDisplay`（API 33+）、`binaryPng:true`、
 `credentialLockGuard:true`、`groupAwakeQuery`（API 34+）、`focusIsolation`（API 34+）、
-`motionInjection:true`；`limits` 包含
+`motionInjection:true`、`h264Stream:true`；`limits` 包含
 `maxMessageBytes`、`maxFrameBytes`、`maxDisplays`、`minDimension`、`maxDimension`、
 `minDpi`、`maxDpi`，值与预算表一致。API <33 可调用 `hello` 并得到
 `supported:false`；`display.create` 返回 `UNSUPPORTED_API`。
@@ -115,6 +116,18 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 - `down` 前检查凭据锁，锁定时返回 `DEVICE_LOCKED`；移动和抬起不重复检查，避免每帧多次查询。
 - 事件以异步模式注入，`injected:true` 只表示框架接受了事件，不表示应用已经处理。
 - 关闭屏或停止 helper 会丢弃该屏的手势状态，不补发抬起。
+
+`display.stream` 是虚拟屏的 H.264 推流，是唯一不遵守“一次连接一条消息、10 秒期限”的方法：
+
+- 成功头之后，同一连接持续输出编码器的原始 Annex B 输出（先是 SPS/PPS，再是各帧），没有分帧头，直到连接结束。
+- 客户端在连接上写一个 `k` 字节请求尽快出关键帧，其他字节忽略；关闭连接即停止推流。
+- `bitRate` 限 500000..20000000。编码尺寸取虚拟屏宽高向下取偶，帧率上限 30，约 2 秒一个关键帧；
+  画面静止时编码器每 100ms 重复上一帧，便于及时发现断开。
+- 推流期间画面经 GL 同时画到编码器和原来的 ImageReader，`display.capture` 照常可用；结束后虚拟屏接回 ImageReader。
+- 开始前按取帧规则检查凭据锁与显示组唤醒；推流期间每秒复查，锁定或休眠即断流。
+- 每块屏同时只能有一路推流；带虚拟摄像头的屏不支持推流。编码器或 GL 管线起不来时返回 `ENCODER_UNAVAILABLE`。
+- 关闭屏或停止 helper 会先停推流。一路推流占用一个连接名额（共 4 个）。
+- 这条路径尚未在真机或模拟器上验证，见下文验证边界。
 
 摄像头扩展保留协议 v2。`capabilities.virtualCamera` 表示本次启动是否显式启用入口，
 不表示 GPU 或系统服务已经通过实际出流验收；`virtualCameraUser` 返回启动用户用于精确停止清理。
@@ -195,6 +208,7 @@ API 34+ 的 `groupAwake` 来自 `IPowerManager.isDisplayInteractive(displayId)`�
 | `DISPLAY_ASLEEP` | 显示组明确未唤醒或显示状态非 ON，拒绝帧；关闭并重建虚拟屏（其上应用被销毁） |
 | `LOCK_STATE_UNAVAILABLE` | 无法可靠读取当前用户锁定状态，拒绝帧并跳过保活 |
 | `CAPTURE_FAILED` | PNG 编码器返回失败 |
+| `ENCODER_UNAVAILABLE` | H.264 编码器或 GL 分流管线无法启动；调用方改用 PNG 取帧 |
 | `FRAMEWORK_ERROR` | 固定框架接口或隐藏 API 调用失败，详情仅在设备日志 |
 | `SHUTTING_DOWN` | 并发请求遇到已停止的后端 |
 | `VIRTUAL_CAMERA_NOT_ENABLED` | 未以摄像头模式启动，或目标普通屏没有摄像头；提示操作员重新启动/创建 |
@@ -262,6 +276,9 @@ BACK/空屏/重启、息屏取帧/输入及唤醒后层级恢复均通过。对�
 旧搜索基线的失败仍保留在历史记录，未计为成功。MCP stdio在Round26三个冷启动完整通过，两策略均由MCP创建并完成列表/状态/观察/六类动作/关闭；
 helper启停仍只有CLI，20个MCP工具与三道既有风险门边界保持。
 API33/34、真机/OEM仍留待后续任务，不把标志能力字段当成这些平台的实测结论。
+
+`input.motion` 与 `display.stream` 只有 JVM 纯逻辑测试和对 Android 15 框架 jar 的编译检查，尚未在模拟器或真机上运行；
+`motionInjection`、`h264Stream` 能力位只说明方法存在，不代表注入或 GL 分流已在任何平台实测。
 
 ### 摄像头待释放状态（BUSY实际触发仍待验）
 

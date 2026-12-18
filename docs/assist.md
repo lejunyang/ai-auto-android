@@ -9,7 +9,9 @@ aactl assist --device SERIAL --display 2   # 查看并操作 helper 拥有的虚
 ```
 
 `--display N`（N>0）查看 [displayd](virtual-display.md) 拥有的虚拟屏：先 `aactl display start` 和 `display create`。
-画面来自 helper 的 `display.capture`，只提供 JPEG（显式 `--codecs h264` 报 INVALID_ARGUMENT）；输入以 `input -d N`
+画面来源取决于 helper：声明 `h264Stream` 时 H.264 来自 displayd 的 `display.stream`（同一连接一直推流，没有
+180 秒分段，关键帧请求直接让编码器出 IDR，`--bit-rate` 须在 500k 到 20M 之间），JPEG 来自 `display.capture`；
+旧 helper 没有该能力时只提供 JPEG，显式 `--codecs h264` 报 INVALID_ARGUMENT，未指定时自动只用 JPEG。输入以 `input -d N`
 发往该屏。会话每 2 秒经 `display.list` 核对该屏仍归 helper 所有，屏被关闭时暂停画面和输入，不回退主屏。
 公告和 `ready` 的 `device.displayId` 标明来源，主屏为 0。
 

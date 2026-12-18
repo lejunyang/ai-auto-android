@@ -27,7 +27,11 @@ import java.util.Map;
 
 /** 功能用途：封装固定的 Android 框架调用，管理虚拟屏所有权、锁定边界和取帧生命周期。 */
 final class AndroidBackend implements AutoCloseable {
-    record Reply(Map<String, Object> result, byte[] png) {}
+    /** 推流回复在写完 JSON 头后接管连接，直到客户端断开或推流结束。 */
+    interface Streamer { void run(java.io.InputStream in, java.io.OutputStream out); }
+    record Reply(Map<String, Object> result, byte[] png, Streamer stream) {
+        Reply(Map<String, Object> result, byte[] png) { this(result, png, null); }
+    }
     private final Map<Integer, Screen> screens = new LinkedHashMap<>();
     // 创建失败的意外活动流也必须保留引用，防止GC/Binder死亡隐式注销；通过shutdown重试。
     private final List<Screen> pendingCreations = new ArrayList<>();
@@ -133,7 +137,7 @@ final class AndroidBackend implements AutoCloseable {
                             "binaryPng", true, "credentialLockGuard", true,
                             "groupAwakeQuery", Build.VERSION.SDK_INT >= 34,
                             "focusIsolation", Build.VERSION.SDK_INT >= 34,
-                            "virtualCamera", cameraAssociation > 0, "motionInjection", true),
+                            "virtualCamera", cameraAssociation > 0, "motionInjection", true, "h264Stream", true),
                     "limits", Protocol.fields("maxMessageBytes", Policy.MAX_MESSAGE_BYTES,
                             "maxFrameBytes", Policy.MAX_FRAME_BYTES, "maxDisplays", Policy.MAX_DISPLAYS,
                             "minDimension", 128, "maxDimension", 2048, "minDpi", 72, "maxDpi", 640));
@@ -213,6 +217,34 @@ final class AndroidBackend implements AutoCloseable {
                 captureAllowed(request.displayId());
                 return new Reply(Protocol.fields("displayId", request.displayId(), "width", screen.width,
                         "height", screen.height, "format", "png", "bytes", png.length), png);
+            }
+            case "display.stream" -> {
+                Screen screen = owned(request.displayId());
+                if (screen.camera != null)
+                    throw new Protocol.Failure("INVALID_ARGUMENT", "H.264 streaming is not available on camera displays");
+                if (screen.tee != null) throw new Protocol.Failure("INVALID_ARGUMENT", "display is already streaming");
+                captureAllowed(request.displayId());
+                int id = request.displayId();
+                VideoTee tee;
+                try {
+                    tee = VideoTee.start(screen.display, screen.reader.getSurface(),
+                            VideoPolicy.even(screen.width), VideoPolicy.even(screen.height), request.bitRate());
+                } catch (Exception error) {
+                    error.printStackTrace(System.err);
+                    throw new Protocol.Failure("ENCODER_UNAVAILABLE", "H.264 encoder or GL pipeline could not start");
+                }
+                screen.tee = tee;
+                return new Reply(Protocol.fields("displayId", id, "width", tee.width, "height", tee.height,
+                        "codec", "h264", "format", "annexb"), null, (in, out) -> {
+                    try {
+                        tee.run(in, out, () -> {
+                            try { captureAllowed(id); return true; }
+                            catch (Exception locked) { return false; }
+                        });
+                    } finally {
+                        synchronized (AndroidBackend.this) { if (screen.tee == tee) screen.tee = null; }
+                    }
+                });
             }
             case "status" -> result = Protocol.fields("credentialLocked", credentialLocked(),
                     "displays", describe(true), "keepAwakeIntervalMs", 2000,
@@ -309,6 +341,8 @@ final class AndroidBackend implements AutoCloseable {
         final ImageReader reader;
         VirtualDisplay display;
         VirtualCameraBackend camera;
+        // 非空表示正在推流：画面经 GL 分流，ImageReader 仍收到同样的帧。
+        VideoTee tee;
         private Image latest;
         private boolean released;
         private boolean displayReleased, releasePending;
@@ -401,6 +435,7 @@ final class AndroidBackend implements AutoCloseable {
         @Override public void close() throws Exception { close(CameraRelease.deadline()); }
         void close(long deadline) throws Exception {
             if (released) return;
+            if (tee != null) { tee.stop(); tee = null; }
             if (camera == null) {
                 // 普通DisplayManager屏继续使用既有立即释放路径，不引入相机排空状态。
                 synchronized (this) {

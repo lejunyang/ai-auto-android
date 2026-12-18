@@ -47,6 +47,14 @@ public class ProtocolTest {
         rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":-1,\"y\":20}\n", "INVALID_REQUEST");
         rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":1,\"y\":2,\"pointer\":1}\n", "INVALID_REQUEST");
     }
+    @Test public void parsesStream() throws Exception {
+        var r = read("{\"id\":3,\"method\":\"display.stream\",\"displayId\":4,\"bitRate\":4000000}\n");
+        assertEquals("display.stream", r.method()); assertEquals(4, r.displayId()); assertEquals(4000000, r.bitRate());
+        rejects("{\"id\":3,\"method\":\"display.stream\",\"displayId\":4,\"bitRate\":499999}\n", "INVALID_ARGUMENT");
+        rejects("{\"id\":3,\"method\":\"display.stream\",\"displayId\":4,\"bitRate\":20000001}\n", "INVALID_ARGUMENT");
+        rejects("{\"id\":3,\"method\":\"display.stream\",\"displayId\":4}\n", "INVALID_REQUEST");
+        rejects("{\"id\":3,\"method\":\"display.stream\",\"displayId\":4,\"bitRate\":4000000,\"width\":720}\n", "INVALID_REQUEST");
+    }
     @Test public void rejectsUnknownMethod() throws Exception {
         rejects("{\"id\":1,\"method\":\"exec\"}\n", "UNKNOWN_METHOD");
     }

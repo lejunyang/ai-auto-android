@@ -194,35 +194,8 @@ func (c *Client) wire(ctx context.Context, port int, method string, fields map[s
 	if err != nil || len(line) > maxMessage+1 {
 		return nil, protocolError("Displayd response header is truncated, timed out, or exceeds 16384 bytes.")
 	}
-	var response struct {
-		ID     *int            `json:"id"`
-		OK     *bool           `json:"ok"`
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(line, &response) != nil || response.OK == nil || response.ID == nil || *response.ID != 1 {
-		return nil, protocolError("Malformed displayd response envelope.")
-	}
-	if !*response.OK {
-		if response.Error == nil {
-			return nil, protocolError("Missing displayd error.")
-		}
-		// 仅接受设备端 README 的固定错误集合，未知协议错误不能伪造电脑侧错误语义。
-		allowed := map[string]bool{"INVALID_REQUEST": true, "UNKNOWN_METHOD": true, "INVALID_ARGUMENT": true, "MESSAGE_TOO_LARGE": true, "FRAME_TOO_LARGE": true, "DISPLAY_LIMIT": true, "UNSUPPORTED_API": true, "DISPLAY_NOT_FOUND": true, "FRAME_NOT_READY": true, "DEVICE_LOCKED": true, "DISPLAY_ASLEEP": true, "LOCK_STATE_UNAVAILABLE": true, "CAPTURE_FAILED": true, "FRAMEWORK_ERROR": true, "SHUTTING_DOWN": true}
-		allowed[apperr.CodeVirtualCameraNotEnabled] = true
-		allowed[apperr.CodeVirtualCameraUnavailable] = true
-		allowed[apperr.CodeCameraImageInvalid] = true
-		allowed[apperr.CodeVirtualCameraBusy] = true
-		if !allowed[response.Error.Code] {
-			return nil, protocolError("Unknown displayd error code.")
-		}
-		return nil, apperr.New(response.Error.Code, response.Error.Message, response.Error.Code == "FRAME_NOT_READY" || response.Error.Code == apperr.CodeVirtualCameraBusy, nil)
-	}
-	if response.Error != nil || len(response.Result) == 0 || bytes.Equal(response.Result, []byte("null")) || json.Unmarshal(response.Result, out) != nil {
-		return nil, protocolError("Invalid displayd result.")
+	if err = decodeEnvelope(line, out); err != nil {
+		return nil, err
 	}
 	if method != "display.capture" {
 		return nil, nil
@@ -306,6 +279,41 @@ func (c *Client) removeForward(ctx context.Context, serial string, fwd adb.Forwa
 	return c.host.RemoveForward(cleanup, serial, fwd.LocalPort)
 }
 
+// decodeEnvelope 解析固定的 {id,ok,result|error} 响应头，只接受 README 列出的错误码。
+func decodeEnvelope(line []byte, out any) error {
+	var response struct {
+		ID     *int            `json:"id"`
+		OK     *bool           `json:"ok"`
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(line, &response) != nil || response.OK == nil || response.ID == nil || *response.ID != 1 {
+		return protocolError("Malformed displayd response envelope.")
+	}
+	if !*response.OK {
+		if response.Error == nil {
+			return protocolError("Missing displayd error.")
+		}
+		// 仅接受设备端 README 的固定错误集合，未知协议错误不能伪造电脑侧错误语义。
+		allowed := map[string]bool{"INVALID_REQUEST": true, "UNKNOWN_METHOD": true, "INVALID_ARGUMENT": true, "MESSAGE_TOO_LARGE": true, "FRAME_TOO_LARGE": true, "DISPLAY_LIMIT": true, "UNSUPPORTED_API": true, "DISPLAY_NOT_FOUND": true, "FRAME_NOT_READY": true, "DEVICE_LOCKED": true, "DISPLAY_ASLEEP": true, "LOCK_STATE_UNAVAILABLE": true, "CAPTURE_FAILED": true, "ENCODER_UNAVAILABLE": true, "FRAMEWORK_ERROR": true, "SHUTTING_DOWN": true}
+		allowed[apperr.CodeVirtualCameraNotEnabled] = true
+		allowed[apperr.CodeVirtualCameraUnavailable] = true
+		allowed[apperr.CodeCameraImageInvalid] = true
+		allowed[apperr.CodeVirtualCameraBusy] = true
+		if !allowed[response.Error.Code] {
+			return protocolError("Unknown displayd error code.")
+		}
+		return apperr.New(response.Error.Code, response.Error.Message, response.Error.Code == "FRAME_NOT_READY" || response.Error.Code == apperr.CodeVirtualCameraBusy, nil)
+	}
+	if response.Error != nil || len(response.Result) == 0 || bytes.Equal(response.Result, []byte("null")) || json.Unmarshal(response.Result, out) != nil {
+		return protocolError("Invalid displayd result.")
+	}
+	return nil
+}
+
 func (c *Client) call(ctx context.Context, serial, method string, fields map[string]any, out any) (body []byte, returnErr error) {
 	_, fwd, hello, err := c.connect(ctx, serial)
 	if err != nil {
@@ -343,6 +351,13 @@ func (c *Client) call(ctx context.Context, serial, method string, fields map[str
 		}
 	}
 	return body, nil
+}
+
+// Hello 返回已核对身份与预算的 helper 握手结果，供调用方按能力位选择功能。
+func (c *Client) Hello(ctx context.Context, serial string) (Hello, error) {
+	var hello Hello
+	_, err := c.call(ctx, serial, "hello", nil, &hello)
+	return hello, err
 }
 
 // Capture 读取指定虚拟屏的 PNG。

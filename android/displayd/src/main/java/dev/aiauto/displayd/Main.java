@@ -80,12 +80,14 @@ public final class Main {
             client.setSoTimeout(5000);
             byte[] header;
             byte[] png = null;
+            AndroidBackend.Streamer stream = null;
             try {
                 Protocol.Request request = Protocol.read(client.getInputStream());
                 id = request.id();
                 AndroidBackend.Reply reply = completion.run(request.method().equals("shutdown"), () -> backend.execute(request));
                 header = Protocol.line(Protocol.fields("id", id, "ok", true, "result", reply.result()));
                 png = reply.png();
+                stream = reply.stream();
             } catch (Protocol.Failure error) {
                 header = Protocol.line(Protocol.fields("id", id, "ok", false,
                         "error", Protocol.fields("code", error.code, "message", error.getMessage())));
@@ -97,6 +99,12 @@ public final class Main {
             client.getOutputStream().write(header);
             if (png != null) client.getOutputStream().write(png);
             client.getOutputStream().flush();
+            if (stream != null) {
+                // 推流连接不受单请求的 10 秒期限约束；断开、锁屏或屏被关闭时由推流自身结束。
+                deadline.cancel(false);
+                client.setSoTimeout(0);
+                stream.run(client.getInputStream(), client.getOutputStream());
+            }
         } catch (Exception error) {
             System.err.println("displayd connection closed: " + error.getClass().getSimpleName());
         } finally {

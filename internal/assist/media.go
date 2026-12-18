@@ -118,7 +118,7 @@ func (h *hub) reportJPEGError() {
 
 func (h *hub) runVideo() {
 	var lastStart time.Time
-	var cleanup *adb.ScreenRecordStream
+	var cleanup videoStream
 	defer func() { h.retryVideoCleanup(cleanup) }()
 	for waitUntil(h.ctx, h.videoWake) {
 		h.mu.Lock()
@@ -153,7 +153,7 @@ const (
 
 var errKeyframeRequested = errors.New("h264 keyframe requested")
 
-func (h *hub) captureVideo(ctx context.Context, screen adb.PrimaryDisplay, lastStart *time.Time, cleanup **adb.ScreenRecordStream) error {
+func (h *hub) captureVideo(ctx context.Context, screen adb.PrimaryDisplay, lastStart *time.Time, cleanup *videoStream) error {
 	w, height := scaledSize(screen.Width, screen.Height, h.config.MaxSize)
 	w, height = max(2, w/2*2), max(2, height/2*2)
 	aligned := false
@@ -210,7 +210,7 @@ func (h *hub) resetVideoStream() {
 	}
 }
 
-func (h *hub) retryVideoCleanup(recording *adb.ScreenRecordStream) {
+func (h *hub) retryVideoCleanup(recording videoStream) {
 	if recording != nil {
 		if err := recording.Close(); err != nil {
 			h.log("h264 recording cleanup retry failed: %v", err)
@@ -218,13 +218,18 @@ func (h *hub) retryVideoCleanup(recording *adb.ScreenRecordStream) {
 	}
 }
 
-func (h *hub) videoSegment(ctx context.Context, screen adb.PrimaryDisplay, w, height int, started time.Time) (delivered bool, streamErr error, retry *adb.ScreenRecordStream) {
+func (h *hub) videoSegment(ctx context.Context, screen adb.PrimaryDisplay, w, height int, started time.Time) (delivered bool, streamErr error, retry videoStream) {
 	attempt, cancel := context.WithCancel(ctx)
 	defer cancel()
-	recording, err := h.client.StartScreenRecording(attempt, h.config.Serial, screen, w, height, h.config.BitRate)
+	recording, err := h.source.startVideo(attempt, screen, w, height, h.config.BitRate)
 	if err != nil {
 		return false, err, nil
 	}
+	// helper 推流按虚拟屏自身尺寸编码，帧头和 stream 消息用实际尺寸。
+	if sized, ok := recording.(interface{ size() (int, int) }); ok {
+		w, height = sized.size()
+	}
+	keyer, canRequestKey := recording.(interface{ requestKey() error })
 	units := make(chan accessUnit, 2)
 	done := make(chan struct{})
 	var readErr error
@@ -265,6 +270,13 @@ func (h *hub) videoSegment(ctx context.Context, screen adb.PrimaryDisplay, w, he
 		case <-restartTime:
 			return delivered, errKeyframeRequested, nil
 		case <-h.keyRequest:
+			if canRequestKey {
+				// helper 编码器可按需出关键帧，不必重启整段推流。
+				if err := keyer.requestKey(); err != nil {
+					return delivered, err, nil
+				}
+				continue
+			}
 			if restart == nil {
 				restart = time.NewTimer(time.Until(started.Add(videoRestartInterval)))
 				restartTime = restart.C
@@ -281,7 +293,7 @@ func (h *hub) videoSegment(ctx context.Context, screen adb.PrimaryDisplay, w, he
 				if !unit.key {
 					continue
 				}
-				deadline.Reset(time.Until(started.Add(183 * time.Second)))
+				deadline.Reset(time.Until(started.Add(h.source.segmentLimit())))
 				delivered = true
 			}
 			h.publishVideo(ctx, unit, w, height, time.Since(started))

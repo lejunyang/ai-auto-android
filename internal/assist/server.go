@@ -41,6 +41,8 @@ type Options struct {
 	// Display 为 0 时查看主屏；正整数表示 helper 拥有的虚拟屏。
 	Display int
 	codecs  []string
+	// codecsExplicit 为真时，虚拟屏缺少推流能力会报错而不是静默改用 JPEG。
+	codecsExplicit bool
 }
 
 // ParseOptions 校验所有参数，包含显式 serial 和回环监听边界。
@@ -90,20 +92,35 @@ func ParseOptions(args []string) (Options, error) {
 	if o.Display < 0 {
 		return Options{}, invalid("--display must be 0 (primary) or a positive helper-owned virtual display ID.")
 	}
-	if o.Display > 0 {
-		// screenrecord 只能录物理屏，helper 虚拟屏只提供 JPEG；显式要求 H.264 时直接拒绝而不是静默降级。
-		codecsSet := false
-		flags.Visit(func(f *flag.Flag) { codecsSet = codecsSet || f.Name == "codecs" })
-		if codecsSet && slices.Contains(o.codecs, videoCodec) {
-			return Options{}, invalid("--codecs h264 is not available for virtual displays; use jpeg.")
-		}
-		o.codecs = []string{jpegCodec}
-	}
+	// 虚拟屏能否推 H.264 取决于 helper 能力位，启动时再定；这里只记下用户是否显式要了 H.264。
+	flags.Visit(func(f *flag.Flag) { o.codecsExplicit = o.codecsExplicit || f.Name == "codecs" })
 	if o.MaxViewers < 1 || o.MaxSize < 2 || o.FPS < 1 || o.FPS > int(time.Second) ||
 		o.Quality < 1 || o.Quality > 100 || !bitRatePattern.MatchString(o.BitRate) {
 		return Options{}, invalid("Expected positive --max-viewers, --max-size of at least 2, a positive --fps, numeric --bit-rate and --quality in 1..100.")
 	}
 	return o, nil
+}
+
+type helperHello interface {
+	Hello(context.Context, string) (vdisplay.Hello, error)
+}
+
+// virtualCodecs 在 helper 声明 h264Stream 时保留 H.264；否则显式要求 H.264 报错，默认值则只留 JPEG。
+func virtualCodecs(ctx context.Context, helper helperHello, o Options) ([]string, error) {
+	if _, err := bitsPerSecond(o.BitRate); err != nil {
+		return nil, err
+	}
+	hello, err := helper.Hello(ctx, o.Serial)
+	if err != nil {
+		return nil, err
+	}
+	if hello.Capabilities["h264Stream"] {
+		return o.codecs, nil
+	}
+	if o.codecsExplicit {
+		return nil, invalid("This displayd build cannot stream H.264; restart it with a newer helper or use --codecs jpeg.")
+	}
+	return []string{jpegCodec}, nil
 }
 
 func invalid(reason string) error {
@@ -137,6 +154,13 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 		// 取帧走 helper，输入带 -d N；两者都绑定同一已核对的 ADB 传输。
 		source = virtualSource{displays: vdisplay.New(client), serial: o.Serial, id: o.Display}
 		input = client.WithDisplay(o.Display)
+		if slices.Contains(o.codecs, videoCodec) {
+			codecs, err := virtualCodecs(signalContext, vdisplay.New(client), o)
+			if err != nil {
+				return false, err
+			}
+			o.codecs = codecs
+		}
 	}
 	screen, err := source.probe(signalContext)
 	if err != nil {

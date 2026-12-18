@@ -78,7 +78,7 @@ BACK 直接作用于应用，在根页面会退出，**不会先收键盘**。st
 | display close | --display N；只能关闭 helper 拥有的正整数显示，销毁其上内容 |
 | observe screenshot / hierarchy | 可选 --display N；截图须 --output PATH |
 | action tap / swipe / long-press / text / key / launch | 在原参数外接受 --display N |
-| assist | `--display N` 在浏览器实时查看并人工操作该屏（JPEG），见[浏览器人工操作](assist.md) |
+| assist | `--display N` 在浏览器实时查看并人工操作该屏（helper 支持时为 H.264，否则 JPEG），见[浏览器人工操作](assist.md) |
 | action sleep / wake | 只作用于主屏，不接受 --display；MCP 不开放这两个动作 |
 
 宽、高各 128..2048 像素，dpi 72..640，最多同时两块屏。create 不接受原始 flags 或 socket；helper 的部署路径只由 CLI start 接受。使用 create 实际返回的编号，重建后编号可能变化：

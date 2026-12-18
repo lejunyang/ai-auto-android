@@ -1,14 +1,16 @@
 package assist
 
-// 测试用途：验证虚拟屏跟手模式的按下、移动合并、抬起回执、取消补发与失败收尾，确保设备上不留悬空手指。
+// 测试用途：验证虚拟屏跟手模式的按下、移动合并、抬起回执、取消补发与失败收尾，以及 helper 推流的尺寸与关键帧请求。
 
 import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
+	"github.com/lejunyang/ai-auto-android/internal/adb"
 	"github.com/lejunyang/ai-auto-android/internal/apperr"
 )
 
@@ -140,4 +142,71 @@ func TestLiveTouchFailureDropsGestureAndCancels(t *testing.T) {
 	send(h, v, `{"type":"mouse","action":"down","x":0.1,"y":0.1}`, now)
 	send(h, v, `{"type":"release"}`, now)
 	drain(h)
+}
+
+type fakeVideoSource struct {
+	primarySource
+	stream *fakeStream
+}
+
+func (f fakeVideoSource) startVideo(context.Context, adb.PrimaryDisplay, int, int, string) (videoStream, error) {
+	return f.stream, nil
+}
+func (fakeVideoSource) segmentLimit() time.Duration { return time.Hour }
+
+type fakeStream struct {
+	*io.PipeReader
+	keys chan struct{}
+}
+
+func (s *fakeStream) Close() error      { return s.PipeReader.Close() }
+func (s *fakeStream) size() (int, int)  { return 720, 1280 }
+func (s *fakeStream) requestKey() error { s.keys <- struct{}{}; return nil }
+
+// helper 推流用流头里的实际尺寸，关键帧请求转给编码器而不是重启整段。
+func TestHelperStreamUsesItsSizeAndRequestsKeys(t *testing.T) {
+	h := testHub(t)
+	reader, writer := io.Pipe()
+	stream := &fakeStream{PipeReader: reader, keys: make(chan struct{}, 1)}
+	h.source = fakeVideoSource{stream: stream}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err, _ := h.videoSegment(ctx, h.screen, 500, 1000, time.Now())
+		done <- err
+	}()
+	key := []byte{0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f, 0xaa, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0x88, 0x84, 0, 0, 0, 1, 0x41, 0x9a}
+	if _, err := writer.Write(key); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		h.mu.Lock()
+		got := h.stream
+		h.mu.Unlock()
+		if got != nil {
+			if got["width"] != 720 || got["height"] != 1280 {
+				t.Fatalf("stream = %v", got)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no keyframe published")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	notify(h.keyRequest)
+	select {
+	case <-stream.keys:
+	case <-time.After(2 * time.Second):
+		t.Fatal("key request was not forwarded")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("segment restarted on key request: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	_ = writer.Close()
+	<-done
 }
