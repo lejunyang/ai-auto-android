@@ -179,6 +179,25 @@ helper 每 2 秒向虚拟屏电源组上报活动，只能保住已唤醒的组�
 已在主屏运行的应用再向虚拟屏启动时，整个任务可能移过去，不自动另开实例。
 观察和输入失败不提供主屏回退；App AI 原有的凭据锁暂停边界保持。
 
+### 锁屏后继续运行（操作员显式开启）
+
+```bash
+aactl display start --device SERIAL --virtual-camera --json
+aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --allow-when-locked --json
+```
+
+`--allow-when-locked` 让这块屏在手机锁屏时仍可被电脑查看和操作，用于锁屏挂机。打开后，任何能连上这台电脑 ADB 的人
+都能在锁屏状态下操作该屏上的应用并看到画面，所以有以下限制：
+
+- 默认关闭，只有 CLI 的 `display create` 能打开；MCP 的建屏工具没有这个参数，AI 打不开。
+- 需要 API 34+，且 helper 由 `--virtual-camera` 启动以建立伴生设备关联；helper 用它创建锁状态为始终解锁的虚拟设备。
+  系统不放行时返回 `UNSUPPORTED_API` 并说明原因，不会退回普通屏。
+- 创建后手机通知栏出现提示；手机锁定后再次解锁时，helper 在 2 秒内自动关闭该屏，并把通知改为已关闭。
+  `cmd notification` 发的通知可被划掉，划掉不影响自动关闭。
+- 不能与 `--camera back` 同用。`display list` 每屏返回 `whenLocked`：`allow` 或 `pause`。
+
+这一能力还没有在任何设备上验证，见[设备验收清单](dd-remote-acceptance.md)第 7 步。
+
 ## 焦点实测与验收证据
 
 设备为 osdk-test-35，API35/google_apis/x86_64，主屏320×640/160dpi、en-US、导航模式2，

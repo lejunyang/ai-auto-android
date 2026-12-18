@@ -410,3 +410,32 @@ func TestExplicitPrimaryDisplayReachesService(t *testing.T) {
 		}
 	}
 }
+
+// 锁屏挂机只能由 create 的显式开关打开；默认关闭，其它子命令与非 true 值都拒绝。
+func TestAllowWhenLockedCLIContract(t *testing.T) {
+	create := []string{"display", "create", "--width", "720", "--height", "1280", "--dpi", "240", "--device", "SERIAL", "--json"}
+	for _, extra := range [][]string{{}, {"--allow-when-locked"}} {
+		fake := &displayCapturingAutomation{}
+		app, out := testApp(&commandExecutor{}, "")
+		app.Automation = fake
+		if app.Run(context.Background(), append(append([]string{}, create...), extra...)) != 0 || len(fake.managed) != 1 {
+			t.Fatal(out.String())
+		}
+		if fake.managed[0].AllowWhenLocked != (len(extra) == 1) {
+			t.Fatalf("extra=%v request=%+v", extra, fake.managed[0])
+		}
+	}
+	for _, args := range [][]string{
+		append(append([]string{}, create...), "--allow-when-locked=false"),
+		append(append([]string{}, create...), "--allow-when-locked", "--allow-when-locked"),
+		{"display", "list", "--device", "SERIAL", "--allow-when-locked"},
+		{"display", "start", "--device", "SERIAL", "--allow-when-locked"},
+	} {
+		fake := &displayCapturingAutomation{}
+		app, _ := testApp(&commandExecutor{}, "")
+		app.Automation = fake
+		if app.Run(context.Background(), args) == 0 || len(fake.managed) != 0 {
+			t.Fatal("invalid allow-when-locked command reached backend", args)
+		}
+	}
+}

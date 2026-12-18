@@ -70,6 +70,8 @@ type Screen struct {
 	Camera        string      `json:"camera,omitempty"`
 	CameraInfo    *CameraInfo `json:"cameraInfo,omitempty"`
 	DisplayFlags  *int        `json:"displayFlags,omitempty"`
+	// WhenLocked 为 allow 表示锁屏时仍可交互（下次解锁自动关闭）；旧 helper 不返回此字段。
+	WhenLocked string `json:"whenLocked,omitempty"`
 }
 
 // NormalizeFocus 限定二值策略并提供安全默认值；不接受原始框架标志。

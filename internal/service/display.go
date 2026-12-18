@@ -18,7 +18,9 @@ type DisplayRequest struct {
 	Camera, Image                  string
 	VirtualCamera                  bool
 	KeepCameraAssociation          bool
-	Width, Height, DPI, DisplayID  int
+	// AllowWhenLocked 只由操作员 CLI 设置：创建锁屏时仍可操作的虚拟屏。MCP 从不设置它。
+	AllowWhenLocked               bool
+	Width, Height, DPI, DisplayID int
 }
 
 // CameraDisplayBackend 把操作员启动/图片路径与可由模型请求的摄像头屏创建区分开。
@@ -26,6 +28,11 @@ type CameraDisplayBackend interface {
 	StartWithCamera(context.Context, string, string) (vdisplay.Hello, error)
 	CreateWithCamera(context.Context, string, int, int, int, string, string) (vdisplay.Screen, error)
 	SetCameraImage(context.Context, string, int, string) (vdisplay.CameraImageResult, error)
+}
+
+// UnlockedDisplayBackend 创建锁屏挂机虚拟屏，只供操作员 CLI。
+type UnlockedDisplayBackend interface {
+	CreateUnlocked(context.Context, string, int, int, int, string) (vdisplay.Screen, error)
 }
 
 // CameraAssociationStopBackend 只供操作员stop选择保留，MCP不注册helper启停入口。
@@ -98,6 +105,16 @@ func (s *Service) ManageDisplay(ctx context.Context, r DisplayRequest) (any, err
 		focus, err := vdisplay.NormalizeFocus(r.Focus)
 		if err != nil {
 			return nil, err
+		}
+		if r.AllowWhenLocked {
+			if r.Camera != "" {
+				return nil, invalid("allow-when-locked cannot be combined with camera")
+			}
+			unlocked, ok := s.displays.(UnlockedDisplayBackend)
+			if !ok {
+				return nil, apperr.New(apperr.CodeUnsupportedAPI, "This build cannot create displays that stay usable while locked.", false, nil)
+			}
+			return unlocked.CreateUnlocked(ctx, r.Device, r.Width, r.Height, r.DPI, focus)
 		}
 		if r.Camera != "" {
 			if r.Camera != "back" {

@@ -14,7 +14,7 @@ import java.util.Set;
 /** 功能用途：定义有界线协议的纯逻辑入口，避免单测依赖 Android 的 JSON 桩。 */
 final class Protocol {
     record Request(int id, String method, int width, int height, int dpi, int displayId, String focus, String camera, String path,
-            String action, int x, int y, int bitRate, int pointerId) {}
+            String action, int x, int y, int bitRate, int pointerId, boolean allowWhenLocked) {}
 
     static final class Failure extends Exception {
         final String code;
@@ -48,6 +48,7 @@ final class Protocol {
                 expected = new java.util.HashSet<>(Set.of("id", "method", "width", "height", "dpi"));
                 if (fields.containsKey("focus")) expected.add("focus");
                 if (fields.containsKey("camera")) expected.add("camera");
+                if (fields.containsKey("whenLocked")) expected.add("whenLocked");
             }
             case "camera.setImage" -> expected = Set.of("id", "method", "displayId", "path");
             case "display.close", "display.capture" -> expected = Set.of("id", "method", "displayId");
@@ -61,6 +62,7 @@ final class Protocol {
         int width = 0, height = 0, dpi = 0, displayId = -1;
         String focus = "isolated";
         String camera = "", path = "";
+        boolean allowWhenLocked = false;
         if (method.equals("display.create")) {
             width = integer(fields, "width"); height = integer(fields, "height"); dpi = integer(fields, "dpi");
             Policy.dimensions(width, height, dpi);
@@ -73,6 +75,12 @@ final class Protocol {
                 camera = (String) fields.get("camera");
                 if (!"back".equals(camera)) throw new Failure("INVALID_ARGUMENT", "camera must be back");
             }
+            // 解析器只认字符串与整数；只接受 "allow" 一个值，缺省为锁屏即停。
+            if (fields.containsKey("whenLocked")) {
+                if (!"allow".equals(fields.get("whenLocked"))) throw new Failure("INVALID_ARGUMENT", "whenLocked must be allow");
+                allowWhenLocked = true;
+            }
+            UnlockPolicy.compatible(allowWhenLocked, camera);
         }
         if (method.equals("camera.setImage")) {
             if (!(fields.get("path") instanceof String)) throw invalid();
@@ -89,7 +97,7 @@ final class Protocol {
         int bitRate = 0;
         if (method.equals("display.stream")) bitRate = VideoPolicy.bitRate(integer(fields, "bitRate"));
         if (fields.containsKey("displayId")) displayId = integer(fields, "displayId");
-        return new Request(id, method, width, height, dpi, displayId, focus, camera, path, action, x, y, bitRate, pointerId);
+        return new Request(id, method, width, height, dpi, displayId, focus, camera, path, action, x, y, bitRate, pointerId, allowWhenLocked);
     }
 
     private static int integer(Map<String, Object> fields, String key) throws Failure {

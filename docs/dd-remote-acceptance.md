@@ -60,6 +60,20 @@
 3. 在夹具里切到另一页，再用第 1 步的代号执行同一命令。通过：返回 `OBSERVATION_STALE`，设备上没有点按。
 4. 主屏不带 `--display` 重复第 1 到 3 步，结果相同。
 
+## 7. 锁屏后继续运行（P10，先做可行性）
+
+需要 Android 14 或以上的设备，最好是 Android 15，并设置了锁屏密码。
+
+1. 停掉现有 helper，用 `./bin/aactl display start --device SERIAL --virtual-camera --json` 重新启动。
+2. 执行 `./bin/aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --allow-when-locked --json`。
+   - 成功：返回的 `whenLocked` 为 `allow`，手机通知栏出现 aactl 的提示。继续下面的步骤。
+   - 返回 `UNSUPPORTED_API`：记下完整报错，这一项到此为止。这说明系统不允许 shell 建始终解锁的虚拟设备，需要另想办法。
+3. 在这块屏上启动夹具，再另建一块普通屏。按电源键锁屏。
+4. 对锁屏挂机屏执行截图和点按。通过：都成功，画面是应用内容而不是黑屏。对普通屏执行截图。通过：返回 `DEVICE_LOCKED`。
+5. 用 `assist --display N` 看锁屏挂机屏。通过：锁屏期间画面和操作都正常。
+6. 解锁手机，等 3 秒后执行 `./bin/aactl display list --device SERIAL --json`。通过：锁屏挂机屏已不在列表里，通知变成“已关闭”。
+7. 检查 MCP：在 MCP 客户端调用建屏工具时带上 `whenLocked`。通过：请求被拒绝。
+
 ## 6. 收尾与回报
 
 ```bash

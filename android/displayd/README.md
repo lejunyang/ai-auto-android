@@ -73,7 +73,7 @@ JSON 字符串接受标准转义。
 | 方法及请求字段 | `result` |
 | --- | --- |
 | `hello` | `protocolVersion:2`、`apiLevel:int`、`supported:bool`、`capabilities`、`limits` |
-| `display.create`, `width:int`, `height:int`, `dpi:int`, 可选 `focus:"isolated"|"steal"` | `displayId:int`, `width:int`, `height:int`, `dpi:int`, `focus:string`, `focusIsolated:bool` |
+| `display.create`, `width:int`, `height:int`, `dpi:int`, 可选 `focus:"isolated"|"steal"`、`whenLocked:"allow"` | `displayId:int`, `width:int`, `height:int`, `dpi:int`, `focus:string`, `focusIsolated:bool`, `whenLocked:"allow"|"pause"` |
 | `display.list` | `displays:[{displayId,width,height,dpi,focus,focusIsolated}]` |
 | `display.close`, `displayId:int` | `displayId:int`, `closed:true` |
 | `display.capture`, `displayId:int` | `displayId:int`, `width:int`, `height:int`, `format:"png"`, `bytes:int`，随后是恰好 `bytes` 字节 PNG |
@@ -101,7 +101,7 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 
 `hello.capabilities` 包含 `virtualDisplay`（API 33+）、`binaryPng:true`、
 `credentialLockGuard:true`、`groupAwakeQuery`（API 34+）、`focusIsolation`（API 34+）、
-`motionInjection:true`、`multiTouch:true`、`h264Stream:true`；`limits` 包含
+`motionInjection:true`、`multiTouch:true`、`h264Stream:true`、`unlockedDisplay`（有伴生设备关联且 API 34+）；`limits` 包含
 `maxMessageBytes`、`maxFrameBytes`、`maxDisplays`、`maxPointers`、`minDimension`、`maxDimension`、
 `minDpi`、`maxDpi`，值与预算表一致。API <33 可调用 `hello` 并得到
 `supported:false`；`display.create` 返回 `UNSUPPORTED_API`。
@@ -136,6 +136,10 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 旧helper缺少能力位时，新客户端给VIRTUAL_CAMERA_NOT_ENABLED，不发送未知摄像头字段。
 
 - `display.create` 可选 `camera:"back"`；普通请求字段和 DisplayManager 路径保持。
+- `display.create` 可选 `whenLocked:"allow"`（只接受这一个值，不能与 `camera` 同用）：用伴生设备关联创建
+  `LOCK_STATE_ALWAYS_UNLOCKED` 的虚拟设备并在其上建屏。该屏的取帧、推流与按下跳过凭据锁检查；创建时用
+  `cmd notification post` 在手机上发提示；保活定时器看到锁定后又解锁时自动关闭该屏并把提示改为已关闭。
+  系统不放行时返回 `UNSUPPORTED_API`，不退回普通屏。
 - `camera.setImage` 请求必须有 `id,method,displayId,path`，path仅接受
   `/data/local/tmp/aactl-camera-UUID.img` 的随机v4 UUID模式，响应 `displayId,imageSet:true`。
 - 摄像头屏的create/list/status对象增加 `camera:"back"`、`displayFlags` 和

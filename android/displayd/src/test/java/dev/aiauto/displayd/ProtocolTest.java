@@ -19,6 +19,15 @@ public class ProtocolTest {
         assertEquals(7, r.id()); assertEquals(720, r.width()); assertEquals(1280, r.height());
         assertEquals(240, r.dpi());
         assertEquals("isolated", r.focus());
+        assertFalse(r.allowWhenLocked());
+    }
+    @Test public void parsesWhenLockedOnlyAsAllow() throws Exception {
+        String base = "{\"id\":1,\"method\":\"display.create\",\"width\":720,\"height\":1280,\"dpi\":240";
+        assertTrue(read(base + ",\"whenLocked\":\"allow\"}\n").allowWhenLocked());
+        rejects(base + ",\"whenLocked\":\"pause\"}\n", "INVALID_ARGUMENT");
+        rejects(base + ",\"whenLocked\":1}\n", "INVALID_ARGUMENT");
+        rejects(base + ",\"whenLocked\":\"allow\",\"camera\":\"back\"}\n", "INVALID_ARGUMENT");
+        rejects("{\"id\":1,\"method\":\"display.close\",\"displayId\":2,\"whenLocked\":\"allow\"}\n", "INVALID_REQUEST");
     }
     @Test public void parsesOnlyTheTwoFocusPolicies() throws Exception {
         for (String focus : new String[]{"isolated", "steal"}) {
