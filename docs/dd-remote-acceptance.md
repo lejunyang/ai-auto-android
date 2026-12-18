@@ -1,6 +1,6 @@
 # DD-Remote 改进项设备验收清单
 
-本清单用于在真机或模拟器上验收 `feat/dd-remote-improvements` 分支的五项改动。这些改动目前只有单元测试和 CI 构建，
+本清单用于在真机或模拟器上验收 `feat/dd-remote-improvements` 分支的六项改动。这些改动目前只有单元测试和 CI 构建，
 没有在任何设备上跑过；每一步通过后，在对应规格的设备验收项上打勾，并附上设备型号、Android 版本和命令输出。
 
 ## 0. 准备
@@ -60,7 +60,7 @@
 3. 在夹具里切到另一页，再用第 1 步的代号执行同一命令。通过：返回 `OBSERVATION_STALE`，设备上没有点按。
 4. 主屏不带 `--display` 重复第 1 到 3 步，结果相同。
 
-## 7. 锁屏后继续运行（P10，先做可行性）
+## 6. 锁屏后继续运行（P10，先做可行性）
 
 需要 Android 14 或以上的设备，最好是 Android 15，并设置了锁屏密码。
 
@@ -74,7 +74,7 @@
 6. 解锁手机，等 3 秒后执行 `./bin/aactl display list --device SERIAL --json`。通过：锁屏挂机屏已不在列表里，通知变成“已关闭”。
 7. 检查 MCP：在 MCP 客户端调用建屏工具时带上 `whenLocked`。通过：请求被拒绝。
 
-## 6. 收尾与回报
+## 7. 收尾与回报
 
 ```bash
 ./bin/aactl bridge close --device SERIAL --json

@@ -196,7 +196,7 @@ aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --allow
   `cmd notification` 发的通知可被划掉，划掉不影响自动关闭。
 - 不能与 `--camera back` 同用。`display list` 每屏返回 `whenLocked`：`allow` 或 `pause`。
 
-这一能力还没有在任何设备上验证，见[设备验收清单](dd-remote-acceptance.md)第 7 步。
+这一能力还没有在任何设备上验证，见[设备验收清单](dd-remote-acceptance.md)第 6 步。
 
 ## 焦点实测与验收证据
 
