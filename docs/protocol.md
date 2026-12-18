@@ -192,6 +192,7 @@ token 过期、错误或被 App 撤销时，本地记录会在相应错误后清
 | ui.windows | token | 可见窗口及节点树，目标包与深度限制 |
 | ui.transientMessages | token | 已捕获Toast/通知，含eventTimeMs，支持toastsOnly |
 | action.execute | token | parser与无障碍路由实际支持的动作，非全部Schema类型 |
+| text.insert | token | 在displayId指定显示的焦点输入框光标处插入Unicode文本（1..10000 UTF-8字节）；读不到原文时整框替换，回mode=insert/replace |
 | visual.action.execute | token+有效test-only授权 | 仅debug disposable emulator的attested原子视觉执行 |
 | recording.list | token | 脱敏摘要，不返回步骤/变量/secret |
 | recording.replay | token | 回放App私有脚本UUID，仍受本地策略 |
@@ -199,7 +200,7 @@ token 过期、错误或被 App 撤销时，本地记录会在相应错误后清
 当前hello能力按AndroidBridgeMethods.capabilities()逐项为：bridge.rpc、device.info、
 recording.list、ui.snapshot、ui.foreground、action.execute、action.gesture.composite、
 action.node.extended、action.ime.show、action.text.editing、action.pressKey、action.global.extended、
-visual.action.execute、recording.replay。ui.windows与ui.transientMessages现有方法，但没有
+visual.action.execute、text.insert、recording.replay。ui.windows与ui.transientMessages现有方法，但没有
 各自同名的独立hello能力项；不可按方法名猜capability。无障碍/视觉/回放按实际可用性上报，
 visual.action.execute还要求授权的debug一次性模拟器；action.pressKey仅可靠发送MOVE_HOME/MOVE_END。
 

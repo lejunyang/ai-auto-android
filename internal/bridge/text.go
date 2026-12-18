@@ -127,3 +127,32 @@ func (s *Service) SetText(
 	}
 	return s.Action(ctx, device, action)
 }
+
+// InsertText 在 displayID 指定显示的焦点输入框光标处插入文本，读不到原文时 App 侧整框替换。
+//
+// 应答的 mode 为 insert 或 replace，调用方据此告诉用户是否丢了原有内容。
+// 不选择节点：只写该屏已获得输入焦点的可编辑节点，与人在该屏打字的落点一致。
+func (s *Service) InsertText(
+	ctx context.Context,
+	device string,
+	displayID int,
+	text string,
+) (json.RawMessage, error) {
+	if displayID < 0 {
+		return nil, apperr.New(
+			apperr.CodeInvalidArgument,
+			"Display id must not be negative.",
+			false,
+			map[string]any{"field": "displayId"},
+		)
+	}
+	if text == "" || len(text) > maxBridgeTextLength {
+		return nil, apperr.New(
+			apperr.CodeInvalidArgument,
+			"Text must contain between 1 byte and the protocol length limit.",
+			false,
+			map[string]any{"field": "text", "maxBytes": maxBridgeTextLength},
+		)
+	}
+	return s.call(ctx, device, "text.insert", map[string]any{"displayId": displayID, "text": text})
+}

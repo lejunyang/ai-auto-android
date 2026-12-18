@@ -1,6 +1,6 @@
-# 虚拟屏中文输入决策规格（待批准）
+# 虚拟屏中文输入规格
 
-功能用途：记录 N60.10 / 改进方案 P4 的方案比较与推荐，供负责人批准后再实现；批准前不写实现代码。
+功能用途：记录 N60.10 / 改进方案 P4 的方案比较、负责人 2026-12-18 的批准结论与实现契约。
 
 ## 现状
 
@@ -21,12 +21,22 @@
 先做 A：改动集中在 Bridge 协议与 Android 无障碍后端，assist 的文字输入在 `--display N` 且 Bridge 声明能力时改走 Bridge，
 否则保持 ASCII 限制并对非 ASCII 明确报错。B 因与 `uiautomator dump` 冲突不建议；C 留作需要光标插入时的后续项。
 
-## 需要负责人决定
+## 负责人决定（2026-12-18）
 
-1. 是否同意方案 A，以及整框替换语义是否可接受（可选：读回原文本后在光标处拼接再整框写入，但会丢失输入法组合状态）。
-2. Bridge 未安装或未开启无障碍时，assist 是否只报错，还是提示用户去开启。
+1. 采用方案 A，并要求光标处插入：读出焦点输入框原文与选区，在光标处拼接（有选中则替换选中），整框写回后把光标放到新文本之后。
+2. 只用拼接，不用剪贴板。读不到原文（密码框、显示提示文字）时退回整框替换，并在应答 `mode` 中如实报告 `replace`。
+3. Bridge 未建立会话或未开启无障碍时，assist 只打印提示并对非 ASCII 报错，不阻止查看。
 
-## 批准后的验收
+## 契约
 
-- JVM/Go 单测：协议 `displayId` 解析、目标屏无焦点或焦点不可编辑时拒绝、主屏未指定时行为不变。
-- 模拟器 API 33/34：虚拟屏 fixture 输入框写入中文与 emoji 后读回一致，主屏输入框内容不变。
+- Bridge 新方法 `text.insert`，参数 `{displayId, text}`，均必填且不接受其它字段；displayId 为非负整数，text 为 1..10000 UTF-8 字节。
+  能力位 `text.insert`，limits `maxBytes`。应答 `{displayId, packageName, mode, cursor, selectionSet}`。
+- App 侧用 `getWindowsOnAllDisplays()` 取该屏窗口，先看获得焦点的窗口，取 `FOCUS_INPUT` 节点；节点不在目标包白名单内拒绝，
+  不可编辑拒绝，没有焦点拒绝（可重试）。拼接时选区端点不拆代理对；长度过滤截断后光标按实际长度收回。
+- Go `bridge.Service.InsertText` 先校验再调用；assist `--display N` 启动时用 `device.info` 探测能力，公告 `device.unicodeText`，
+  非 ASCII 文字走 Bridge，ASCII 仍走 `input -d N`，回执带 `mode`，不把包名转给浏览器。
+
+## 验收
+
+- JVM/Go 单测：拼接、选区替换、越界、代理对、读不到原文退回替换；方法参数校验与能力位；Go 校验与转发；assist 路由与回执。
+- 模拟器 API 33/34：虚拟屏 fixture 输入框写入中文与 emoji 后读回一致且光标在新文本后，主屏输入框内容不变。

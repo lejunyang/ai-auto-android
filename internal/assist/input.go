@@ -391,7 +391,15 @@ func (h *hub) executeInput(next queuedInput) {
 		_, err = h.client.Key(h.ctx, serial, browserKeys[a.key])
 		result["key"] = a.key
 	case "text":
-		_, err = h.client.Text(h.ctx, serial, a.text)
+		if h.unicode != nil && !isASCII(a.text) {
+			var raw json.RawMessage
+			raw, err = h.unicode.InsertText(h.ctx, serial, h.device.DisplayID, a.text)
+			if err == nil {
+				result["mode"] = insertMode(raw)
+			}
+		} else {
+			_, err = h.client.Text(h.ctx, serial, a.text)
+		}
 	}
 	switch a.name {
 	case "tap", "longpress", "swipe":
@@ -413,6 +421,27 @@ func (h *hub) executeInput(next queuedInput) {
 	if err != nil && a.name == "text" && apperr.Protocol(err).Code == apperr.CodeInvalidArgument {
 		next.viewer.fail(apperr.Protocol(err).Message)
 	}
+}
+
+// isASCII 判断文字能否走 input text；只有非 ASCII 才需要 App Bridge。
+func isASCII(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// insertMode 取出 Bridge 应答里的 insert/replace；读不出时报 unknown，不把应答其余字段转给浏览器。
+func insertMode(raw json.RawMessage) string {
+	var reply struct {
+		Mode string `json:"mode"`
+	}
+	if json.Unmarshal(raw, &reply) == nil && (reply.Mode == "insert" || reply.Mode == "replace") {
+		return reply.Mode
+	}
+	return "unknown"
 }
 
 // executeMotion 转发一条跟手事件。只有抬起回执手势分类；按下或移动失败时放弃该手势剩余的排队事件并补发取消，避免连串报错。

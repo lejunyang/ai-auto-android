@@ -59,6 +59,7 @@
             "ui.snapshot",
             "ui.foreground",
             "action.execute",
+            "text.insert",
             "visual.action.execute",
             "recording.list",
             "recording.replay",

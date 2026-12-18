@@ -19,9 +19,11 @@ type deviceInfo struct {
 	DisplayID int `json:"displayId"`
 	// LiveTouch 表示按下、移动、抬起实时转发到虚拟屏；false 时松手后才合成手势。
 	LiveTouch bool `json:"liveTouch"`
-	Width     int  `json:"width"`
-	Height    int  `json:"height"`
-	Rotation  int  `json:"rotation"`
+	// UnicodeText 表示虚拟屏上的中文等非 ASCII 文字经 App 无障碍服务插入；false 时只支持 ASCII。
+	UnicodeText bool `json:"unicodeText"`
+	Width       int  `json:"width"`
+	Height      int  `json:"height"`
+	Rotation    int  `json:"rotation"`
 }
 
 type message map[string]any

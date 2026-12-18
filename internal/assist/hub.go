@@ -43,8 +43,10 @@ type hub struct {
 	source screenSource
 	// motion 非空时虚拟屏触摸跟手转发，否则松手后合成手势。
 	motion motionSink
-	stderr io.Writer
-	logMu  sync.Mutex
+	// unicode 非空时虚拟屏上的非 ASCII 文字经 App Bridge 在光标处插入。
+	unicode TextBridge
+	stderr  io.Writer
+	logMu   sync.Mutex
 
 	mu                              sync.Mutex
 	viewers                         map[*viewer]bool

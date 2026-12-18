@@ -43,6 +43,37 @@ type Options struct {
 	codecs  []string
 	// codecsExplicit 为真时，虚拟屏缺少推流能力会报错而不是静默改用 JPEG。
 	codecsExplicit bool
+	// Bridge 由 CLI 注入，虚拟屏上的非 ASCII 文字经它插入焦点输入框；为空时只支持 ASCII。
+	Bridge TextBridge
+}
+
+// TextBridge 是 assist 在虚拟屏写 Unicode 文字所需的 App Bridge 子集，会话由 `aactl bridge open` 预先建立。
+type TextBridge interface {
+	Info(ctx context.Context, device string) (json.RawMessage, error)
+	InsertText(ctx context.Context, device string, displayID int, text string) (json.RawMessage, error)
+}
+
+// bridgeInserts 检查已建立的 Bridge 会话是否声明可用的 text.insert 能力。
+func bridgeInserts(ctx context.Context, bridge TextBridge, serial string) error {
+	raw, err := bridge.Info(ctx, serial)
+	if err != nil {
+		return err
+	}
+	var info struct {
+		Capabilities []struct {
+			Name      string `json:"name"`
+			Available bool   `json:"available"`
+		} `json:"capabilities"`
+	}
+	if json.Unmarshal(raw, &info) != nil {
+		return apperr.New(apperr.CodeProtocol, "The bridge returned unreadable device info.", false, nil)
+	}
+	for _, capability := range info.Capabilities {
+		if capability.Name == "text.insert" && capability.Available {
+			return nil
+		}
+	}
+	return apperr.New(apperr.CodeUnsupportedAPI, "The Android app does not offer text insertion; update it and enable its accessibility service.", false, nil)
 }
 
 // ParseOptions 校验所有参数，包含显式 serial 和回环监听边界。
@@ -181,6 +212,15 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 			}()
 		}
 	}
+	var unicode TextBridge
+	if o.Display > 0 && !o.ViewOnly && o.Bridge != nil {
+		// ASCII 仍走 input -d N；中文等非 ASCII 需要 App 的无障碍服务按屏插入，缺失时只提示不阻止启动。
+		if err := bridgeInserts(signalContext, o.Bridge, o.Serial); err != nil {
+			_, _ = fmt.Fprintf(stderr, "assist: non-ASCII text unavailable on display %d (run aactl bridge open first): %s\n", o.Display, apperr.Protocol(err).Message)
+		} else {
+			unicode = o.Bridge
+		}
+	}
 	listener, err := net.Listen("tcp", o.Listen)
 	if err != nil {
 		return false, apperr.Wrap(apperr.CodeInternal, "Could not listen on the assist address.", false, err)
@@ -192,10 +232,11 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 	}
 	token := hex.EncodeToString(random[:])
 	addr := listener.Addr().String()
-	info := deviceInfo{Serial: o.Serial, Model: device.Model, DisplayID: o.Display, LiveTouch: live != nil, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
+	info := deviceInfo{Serial: o.Serial, Model: device.Model, DisplayID: o.Display, LiveTouch: live != nil, UnicodeText: unicode != nil, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
 	h := newHub(ctx, o, input, info, screen, stderr)
 	h.source = source
 	h.motion = live
+	h.unicode = unicode
 	server := &http.Server{
 		Handler: h.handler(token), ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 10 * time.Second,
 		WriteTimeout: 5 * time.Second, MaxHeaderBytes: 8 * 1024,

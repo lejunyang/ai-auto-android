@@ -21,6 +21,12 @@ helper 声明 `motionInjection` 时，虚拟屏的触摸改为跟手：按下、
 `live:true`。旧 helper 没有该能力时打印一行提示，退回“松手后用 `input -d N` 合成”。滚轮、按键和文字不变。
 `device.liveTouch` 标明当前是哪种方式；主屏和 `--view-only` 始终为 false。
 
+虚拟屏上输入中文等非 ASCII 文字需要先 `aactl bridge open` 建立 App Bridge 会话，且 App 无障碍服务已开启、
+目标应用在白名单内。启动时 Bridge 声明 `text.insert` 则 `device.unicodeText` 为 true：非 ASCII 文字经
+Bridge 插入该屏焦点输入框的光标处（有选中则替换选中），ASCII 仍走 `input -d N`。回执多带 `mode`：`insert`
+表示光标处插入，`replace` 表示读不到原文（密码框、显示提示文字）而整框替换。不读写剪贴板。没有会话或能力时
+打印一行提示，非 ASCII 照旧回 `error`。
+
 本机使用时打开首行公告里的 `url`。宿主转发给浏览器时，从同一行取顶层 `websocket` 和 `token`，转发查看页及 WebSocket，并通过宿主自己的授权控制访问。查看页使用相对 WebSocket 地址，可部署到带路径前缀的 HTTPS 代理后。
 
 `--codecs` 限定查看者通过 `hello` 能协商到的编码。即使指定 `--codecs h264`，尚未发送 `hello` 的查看者也使用 JPEG。H.264 失效时，会话启用 JPEG，并通知当前 H.264 查看者切换。
@@ -30,7 +36,7 @@ helper 声明 `motionInjection` 时，虚拟屏的触摸改为跟手：按下、
 - 只监听回环地址，查看页和 WebSocket 都要求随机 token。把带 token 的 URL 当成会话凭据，避免写入日志或公开链接。
 - 输入由浏览器里的人发起，属于人工操作。此通道没有 MCP 入口，也不计作 Agent 动作。`--view-only` 禁止所有查看者发送可执行输入。
 - Android 的 `FLAG_SECURE` 窗口在画面里会是黑色。受保护内容仍由系统屏蔽。
-- 文字只支持直连 ADB 的 ASCII 白名单。触摸在抬起时合成一次动作，拖动不会实时跟手。云真机每条输入通常耗时约 0.3–1 秒，长按和滑动还要等待手势执行完成。
+- 文字只支持直连 ADB 的 ASCII 白名单；虚拟屏上的中文等非 ASCII 文字见上文 `unicodeText`。触摸在抬起时合成一次动作，拖动不会实时跟手。云真机每条输入通常耗时约 0.3–1 秒，长按和滑动还要等待手势执行完成。
 - 设备的 `screenrecord` 不可用时通过 PNG 截屏转 JPEG。网络 ADB 上 JPEG 常见约 2 帧/秒，帧率受 PNG 大小和链路影响，静止画面不重复发送。默认 `--fps 5`、`--quality 70`、`--max-size 1280`、`--bit-rate 4M`、`--max-viewers 8`。
 - 键盘中断、结束信号或 `--until-stdin-closes` 会触发清理。主机被强制终止或 ADB 断开时，可达性会限制设备端清理，录像本身设有 180 秒上限。
 
@@ -48,7 +54,7 @@ aactl assist --device SERIAL [--display N] [--listen 127.0.0.1:0] [--view-only] 
   不再打印任何东西，诊断走标准错误）：
 
   ```json
-  {"url":"http://127.0.0.1:41873/?token=TOKEN","websocket":"ws://127.0.0.1:41873/ws?token=TOKEN","token":"TOKEN","source":"android","view_only":false,"codecs":["h264","jpeg"],"device":{"serial":"SERIAL","model":"…","displayId":0,"liveTouch":false,"width":1812,"height":2176,"rotation":0}}
+  {"url":"http://127.0.0.1:41873/?token=TOKEN","websocket":"ws://127.0.0.1:41873/ws?token=TOKEN","token":"TOKEN","source":"android","view_only":false,"codecs":["h264","jpeg"],"device":{"serial":"SERIAL","model":"…","displayId":0,"liveTouch":false,"unicodeText":false,"width":1812,"height":2176,"rotation":0}}
   ```
 
   `websocket` 和 `token` 必须在最外层（宿主只读这两个）。这一行**不是** aactl 平时的
@@ -87,7 +93,7 @@ new WebSocket(new URL(`ws?token=${encodeURIComponent(token)}`, location.href.rep
   {"type":"ready","source":"android","os":"android","view_only":false,
    "frames":{"header":"aad-frame/1","codec":"jpeg","codecs":["h264","jpeg"]},
    "mode":{"codec":"jpeg"},
-   "device":{"serial":"…","model":"…","displayId":0,"liveTouch":false,"width":1812,"height":2176,"rotation":0}}
+   "device":{"serial":"…","model":"…","displayId":0,"liveTouch":false,"unicodeText":false,"width":1812,"height":2176,"rotation":0}}
   ```
   `frames.codecs` 是这次启动提供的编码；`mode.codec` 是没收到 hello 时用的（jpeg）。
   `device.width/height` 是设备当前方向下的**屏幕像素**（点击坐标用它换算）。
