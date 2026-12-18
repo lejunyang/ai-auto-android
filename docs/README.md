@@ -14,6 +14,7 @@
 | [故障排查](troubleshooting.md) | ADB、USB/Wi-Fi、Bridge、选择器和录制错误处理 |
 | [备选方案](alternatives.md) | Shizuku、DPC、设备农场、视觉、getevent、远程 Provider 和 scrcpy |
 | [开发与验证](development.md) | 工具链、osdk 安装与许可证同意、Windows、发布打包 |
+| [DD-Remote 改进项设备验收](dd-remote-acceptance.md) | 虚拟屏查看、跟手触摸、H.264、中文输入与界面代号的逐条真机验收 |
 | [参考 DD-Remote 的改进方案](dd-remote-improvement-plan.md) | 与 DD-Remote 的差距、P1-P11 优先级、依赖与许可证要求 |
 | [下一阶段任务](next-phase-tasks.md) | N31-N60 的任务级状态、依赖、并行波次和验收证据；早期记录按时序保留 |
 | [动作面扩展追踪](action-surface-tasks.md) | A1-A17 当前能力/出口状态与分 API 设备证据；原始实测段落为历史记录 |
