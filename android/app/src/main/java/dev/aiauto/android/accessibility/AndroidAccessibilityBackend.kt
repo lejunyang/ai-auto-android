@@ -695,6 +695,13 @@ internal class AndroidAccessibilityBackend(
         )
     }
 
+    /** 披露已接受且目标包已配置时返回目标包白名单，供不经选择器的写入路径自行校验节点所属包。 */
+    fun targetPackagesIfReady(): AccessibilityResult<Set<String>> {
+        val settings = settingsRepository.load()
+        readinessFailure(settings)?.let { return it }
+        return AccessibilityResult.Success(settings.targetPackages)
+    }
+
     private fun readinessFailure(
         settings: AccessibilitySettings,
     ): AccessibilityResult.Failure? = when {

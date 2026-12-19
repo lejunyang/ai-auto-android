@@ -87,11 +87,12 @@ func (a *App) executeObserve(
 			return nil, err
 		}
 		return map[string]any{
-			"device":    options["device"],
-			"format":    hierarchy.Format,
-			"xml":       hierarchy.XML,
-			"sizeBytes": hierarchy.SizeBytes,
-			"sha256":    hierarchy.SHA256,
+			"device":     options["device"],
+			"format":     hierarchy.Format,
+			"xml":        hierarchy.XML,
+			"sizeBytes":  hierarchy.SizeBytes,
+			"sha256":     hierarchy.SHA256,
+			"generation": hierarchy.Generation,
 		}, nil
 	default:
 		return nil, usageError(
@@ -271,6 +272,15 @@ func (a *App) executeAction(
 				"drag|multi-tap|path-gesture|rotate|wake|sleep|unlock|ime-hide|ime-select|" +
 				"deeplink [options]")
 	}
+	rest, expect, err := takeExpectGeneration(args[1:])
+	if err != nil {
+		return nil, err
+	}
+	if expect != "" {
+		// 所有动作子命令都经 ExecuteAction；包一层就能对每个子命令统一绑定界面代号。
+		automation = generationGuard{Automation: automation, expect: expect}
+	}
+	args = append([]string{args[0]}, rest...)
 	switch args[0] {
 	case "tap":
 		options, err := parseNamedOptions(args[1:], optionSpec{
@@ -799,4 +809,33 @@ func writeScreenshot(path string, data []byte) (string, error) {
 		return "", apperr.Wrap(apperr.CodeInvalidArgument, "Screenshot could not be written.", false, err)
 	}
 	return absolutePath, nil
+}
+
+// generationGuard 给每次动作附上调用方观察到的界面代号，由服务层在执行前核对。
+type generationGuard struct {
+	service.Automation
+	expect string
+}
+
+func (g generationGuard) ExecuteAction(ctx context.Context, request service.ActionRequest) (adb.ActionResult, error) {
+	request.ExpectGeneration = g.expect
+	return g.Automation.ExecuteAction(ctx, request)
+}
+
+// takeExpectGeneration 取出可用于任何动作子命令的 --expect-generation，其余参数原样交给子命令解析。
+func takeExpectGeneration(args []string) ([]string, string, error) {
+	rest := make([]string, 0, len(args))
+	expect := ""
+	for i := 0; i < len(args); i++ {
+		if args[i] != "--expect-generation" {
+			rest = append(rest, args[i])
+			continue
+		}
+		if expect != "" || i+1 >= len(args) || !adb.ValidGeneration(args[i+1]) {
+			return nil, "", apperr.New(apperr.CodeInvalidArgument, "--expect-generation must be given once with a generation from observe hierarchy.", false, map[string]any{"field": "expect-generation"})
+		}
+		expect = args[i+1]
+		i++
+	}
+	return rest, expect, nil
 }

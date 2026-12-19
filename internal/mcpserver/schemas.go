@@ -294,6 +294,7 @@ func actionSchema() json.RawMessage {
 					"device":` + deviceSchema() + `,
 					"displayId":` + displayIDSchema() + `,
 					"action":{"const":"ui.tap"},
+					"expectGeneration":` + generationSchema() + `,
 					"x":` + coordinateSchema() + `,
 					"y":` + coordinateSchema() + `
 				},
@@ -306,6 +307,7 @@ func actionSchema() json.RawMessage {
 					"device":` + deviceSchema() + `,
 					"displayId":` + displayIDSchema() + `,
 					"action":{"const":"ui.swipe"},
+					"expectGeneration":` + generationSchema() + `,
 					"startX":` + coordinateSchema() + `,
 					"startY":` + coordinateSchema() + `,
 					"endX":` + coordinateSchema() + `,
@@ -321,6 +323,7 @@ func actionSchema() json.RawMessage {
 					"device":` + deviceSchema() + `,
 					"displayId":` + displayIDSchema() + `,
 					"action":{"const":"ui.longClick"},
+					"expectGeneration":` + generationSchema() + `,
 					"x":` + coordinateSchema() + `,
 					"y":` + coordinateSchema() + `,
 					"durationMs":{"type":"integer","minimum":300,"maximum":10000}
@@ -333,6 +336,7 @@ func actionSchema() json.RawMessage {
 				"properties":{
 					"device":` + deviceSchema() + `,
 					"action":{"const":"ui.scroll"},
+					"expectGeneration":` + generationSchema() + `,
 					"direction":{"enum":["up","down","left","right","forward","backward"]},
 					"amount":{"type":"number","minimum":0.05,"maximum":0.9}
 				},
@@ -345,6 +349,7 @@ func actionSchema() json.RawMessage {
 					"device":` + deviceSchema() + `,
 					"displayId":` + displayIDSchema() + `,
 					"action":{"const":"ui.setText"},
+					"expectGeneration":` + generationSchema() + `,
 					"text":{
 						"type":"string",
 						"minLength":1,
@@ -362,6 +367,7 @@ func actionSchema() json.RawMessage {
 					"device":` + deviceSchema() + `,
 					"displayId":` + displayIDSchema() + `,
 					"action":{"const":"ui.pressKey"},
+					"expectGeneration":` + generationSchema() + `,
 					"key":{"enum":["BACK","HOME","RECENTS","ENTER","TAB","ESCAPE","SPACE","DELETE","FORWARD_DEL","DPAD_UP","DPAD_DOWN","DPAD_LEFT","DPAD_RIGHT","DPAD_CENTER","MOVE_HOME","MOVE_END","PAGE_UP","PAGE_DOWN","VOLUME_UP","VOLUME_DOWN","VOLUME_MUTE"]}
 				},
 				"additionalProperties":false
@@ -373,6 +379,7 @@ func actionSchema() json.RawMessage {
 					"device":` + deviceSchema() + `,
 					"displayId":` + displayIDSchema() + `,
 					"action":{"const":"app.launch"},
+					"expectGeneration":` + generationSchema() + `,
 					"package":` + packageSchema() + `,
 					"activity":{"type":"string","minLength":1,"maxLength":512,"pattern":"^[A-Za-z0-9_./]+$"}
 				},
@@ -393,6 +400,7 @@ func observeOutputSchema() json.RawMessage {
 			"format":{"enum":["png","uiautomator-xml","uiautomator-windows-xml","accessibility-tree","recording-list","foreground","app-list","window-list","transient-message-list"]},
 			"sizeBytes":{"type":"integer","minimum":1},
 			"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+			"generation":` + generationSchema() + `,
 			"xml":{"type":"string"},
 			"snapshot":{"$ref":"#/$defs/snapshot"},
 			"recordings":{"type":"array","items":{"$ref":"#/$defs/recording"}},
@@ -676,4 +684,9 @@ func scrollUntilSchema() json.RawMessage {
 		},
 		"additionalProperties":false
 	}`)
+}
+
+// generationSchema 是层级观察返回、动作回传的界面代号格式。
+func generationSchema() string {
+	return `{"type":"string","pattern":"^h1-[0-9a-f]{16}$"}`
 }

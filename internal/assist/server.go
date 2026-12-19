@@ -25,6 +25,7 @@ import (
 
 	"github.com/lejunyang/ai-auto-android/internal/adb"
 	"github.com/lejunyang/ai-auto-android/internal/apperr"
+	"github.com/lejunyang/ai-auto-android/internal/vdisplay"
 )
 
 //go:embed viewer.html
@@ -37,7 +38,42 @@ type Options struct {
 	Serial, Listen, BitRate           string
 	ViewOnly, UntilStdinCloses        bool
 	MaxViewers, MaxSize, Quality, FPS int
-	codecs                            []string
+	// Display 为 0 时查看主屏；正整数表示 helper 拥有的虚拟屏。
+	Display int
+	codecs  []string
+	// codecsExplicit 为真时，虚拟屏缺少推流能力会报错而不是静默改用 JPEG。
+	codecsExplicit bool
+	// Bridge 由 CLI 注入，虚拟屏上的非 ASCII 文字经它插入焦点输入框；为空时只支持 ASCII。
+	Bridge TextBridge
+}
+
+// TextBridge 是 assist 在虚拟屏写 Unicode 文字所需的 App Bridge 子集，会话由 `aactl bridge open` 预先建立。
+type TextBridge interface {
+	Info(ctx context.Context, device string) (json.RawMessage, error)
+	InsertText(ctx context.Context, device string, displayID int, text string) (json.RawMessage, error)
+}
+
+// bridgeInserts 检查已建立的 Bridge 会话是否声明可用的 text.insert 能力。
+func bridgeInserts(ctx context.Context, bridge TextBridge, serial string) error {
+	raw, err := bridge.Info(ctx, serial)
+	if err != nil {
+		return err
+	}
+	var info struct {
+		Capabilities []struct {
+			Name      string `json:"name"`
+			Available bool   `json:"available"`
+		} `json:"capabilities"`
+	}
+	if json.Unmarshal(raw, &info) != nil {
+		return apperr.New(apperr.CodeProtocol, "The bridge returned unreadable device info.", false, nil)
+	}
+	for _, capability := range info.Capabilities {
+		if capability.Name == "text.insert" && capability.Available {
+			return nil
+		}
+	}
+	return apperr.New(apperr.CodeUnsupportedAPI, "The Android app does not offer text insertion; update it and enable its accessibility service.", false, nil)
 }
 
 // ParseOptions 校验所有参数，包含显式 serial 和回环监听边界。
@@ -56,6 +92,7 @@ func ParseOptions(args []string) (Options, error) {
 	flags.StringVar(&o.BitRate, "bit-rate", "4M", "")
 	flags.IntVar(&o.Quality, "quality", 70, "")
 	flags.IntVar(&o.FPS, "fps", 5, "")
+	flags.IntVar(&o.Display, "display", 0, "")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		// flag 的原始错误可能含有命令行上的私有值，公开输出只使用固定提示。
 		return Options{}, invalid("Invalid assist options.")
@@ -83,11 +120,38 @@ func ParseOptions(args []string) (Options, error) {
 		}
 		o.codecs = append(o.codecs, codec)
 	}
+	if o.Display < 0 {
+		return Options{}, invalid("--display must be 0 (primary) or a positive helper-owned virtual display ID.")
+	}
+	// 虚拟屏能否推 H.264 取决于 helper 能力位，启动时再定；这里只记下用户是否显式要了 H.264。
+	flags.Visit(func(f *flag.Flag) { o.codecsExplicit = o.codecsExplicit || f.Name == "codecs" })
 	if o.MaxViewers < 1 || o.MaxSize < 2 || o.FPS < 1 || o.FPS > int(time.Second) ||
 		o.Quality < 1 || o.Quality > 100 || !bitRatePattern.MatchString(o.BitRate) {
 		return Options{}, invalid("Expected positive --max-viewers, --max-size of at least 2, a positive --fps, numeric --bit-rate and --quality in 1..100.")
 	}
 	return o, nil
+}
+
+type helperHello interface {
+	Hello(context.Context, string) (vdisplay.Hello, error)
+}
+
+// virtualCodecs 在 helper 声明 h264Stream 时保留 H.264；否则显式要求 H.264 报错，默认值则只留 JPEG。
+func virtualCodecs(ctx context.Context, helper helperHello, o Options) ([]string, error) {
+	if _, err := bitsPerSecond(o.BitRate); err != nil {
+		return nil, err
+	}
+	hello, err := helper.Hello(ctx, o.Serial)
+	if err != nil {
+		return nil, err
+	}
+	if hello.Capabilities["h264Stream"] {
+		return o.codecs, nil
+	}
+	if o.codecsExplicit {
+		return nil, invalid("This displayd build cannot stream H.264; restart it with a newer helper or use --codecs jpeg.")
+	}
+	return []string{jpegCodec}, nil
 }
 
 func invalid(reason string) error {
@@ -115,9 +179,49 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 	}
 	client = client.ForAssist(device)
 	identity := deviceIdentity{model: device.Model, hardwareSerial: client.AssistHardwareSerial(signalContext, o.Serial)}
-	screen, err := client.PrimaryDisplay(signalContext, o.Serial)
+	var source screenSource = primarySource{client: client, serial: o.Serial}
+	input := client
+	if o.Display > 0 {
+		// 取帧走 helper，输入带 -d N；两者都绑定同一已核对的 ADB 传输。
+		source = virtualSource{displays: vdisplay.New(client), serial: o.Serial, id: o.Display}
+		input = client.WithDisplay(o.Display)
+		if slices.Contains(o.codecs, videoCodec) {
+			codecs, err := virtualCodecs(signalContext, vdisplay.New(client), o)
+			if err != nil {
+				return false, err
+			}
+			o.codecs = codecs
+		}
+	}
+	screen, err := source.probe(signalContext)
 	if err != nil {
 		return false, err
+	}
+	var live motionSink
+	multiTouch := false
+	if o.Display > 0 && !o.ViewOnly {
+		// 跟手注入需要新版 helper；旧 helper 或握手失败时退回松手合成，不影响取帧。
+		motion, err := vdisplay.New(client).OpenMotion(signalContext, o.Serial, o.Display)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "assist: live touch unavailable, gestures are sent on release: %s\n", apperr.Protocol(err).Message)
+		} else {
+			live = motion
+			multiTouch = motion.MultiTouch
+			defer func() {
+				cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer done()
+				_ = motion.Close(cleanup)
+			}()
+		}
+	}
+	var unicode TextBridge
+	if o.Display > 0 && !o.ViewOnly && o.Bridge != nil {
+		// ASCII 仍走 input -d N；中文等非 ASCII 需要 App 的无障碍服务按屏插入，缺失时只提示不阻止启动。
+		if err := bridgeInserts(signalContext, o.Bridge, o.Serial); err != nil {
+			_, _ = fmt.Fprintf(stderr, "assist: non-ASCII text unavailable on display %d (run aactl bridge open first): %s\n", o.Display, apperr.Protocol(err).Message)
+		} else {
+			unicode = o.Bridge
+		}
 	}
 	listener, err := net.Listen("tcp", o.Listen)
 	if err != nil {
@@ -130,8 +234,11 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 	}
 	token := hex.EncodeToString(random[:])
 	addr := listener.Addr().String()
-	info := deviceInfo{Serial: o.Serial, Model: device.Model, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
-	h := newHub(ctx, o, client, info, screen, stderr)
+	info := deviceInfo{Serial: o.Serial, Model: device.Model, DisplayID: o.Display, LiveTouch: live != nil, UnicodeText: unicode != nil, MultiTouch: multiTouch, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
+	h := newHub(ctx, o, input, info, screen, stderr)
+	h.source = source
+	h.motion = live
+	h.unicode = unicode
 	server := &http.Server{
 		Handler: h.handler(token), ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 10 * time.Second,
 		WriteTimeout: 5 * time.Second, MaxHeaderBytes: 8 * 1024,
@@ -260,7 +367,7 @@ func (h *hub) monitorDevice(identity deviceIdentity) error {
 			if err != nil {
 				return err
 			}
-			screen, err := h.client.PrimaryDisplay(h.ctx, h.config.Serial)
+			screen, err := h.source.probe(h.ctx)
 			if h.ctx.Err() != nil {
 				return nil
 			}

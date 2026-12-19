@@ -529,8 +529,27 @@ function onReceipt(m){
 }
 
 /* ---------- 指针：鼠标、触摸、笔一套代码 ---------- */
-// 一次只跟一根手指；按下立即画点，拖动画轨迹，移动节流到约每秒 30 次。
-let g=null;
+// 主手指按下立即画点，拖动画轨迹，移动节流到约每秒 30 次。
+// 服务端声明 multiTouch 时，主手指按着期间的第二根触摸手指单独转发（type:touch），用于捏合等双指手势。
+let g=null, g2=null;
+function startSecond(e){
+  view.setPointerCapture(e.pointerId);
+  const p=ratioAt(e);
+  const dotEl=el('div','touch');place(dotEl,p.x,p.y);marks.append(dotEl);
+  g2={id:e.pointerId,last:p,sent:performance.now(),trailing:0,dot:dotEl};
+  sendInput({type:'touch',action:'down',x:p.x,y:p.y});
+}
+function moveSecond(e){
+  const p=ratioAt(e);g2.last=p;place(g2.dot,p.x,p.y);
+  const now=performance.now();clearTimeout(g2.trailing);
+  if(now-g2.sent>=33){g2.sent=now;sendInput({type:'touch',action:'move',x:p.x,y:p.y});}
+  else{const cur=g2;cur.trailing=setTimeout(()=>{if(g2===cur){cur.sent=performance.now();sendInput({type:'touch',action:'move',x:cur.last.x,y:cur.last.y});}},33-(now-g2.sent));}
+}
+function endSecond(sendUp,p){
+  if(!g2) return;
+  const cur=g2;g2=null;clearTimeout(cur.trailing);cur.dot.remove();
+  if(sendUp) sendInput({type:'touch',action:'up',x:(p||cur.last).x,y:(p||cur.last).y});
+}
 function slop(a,b){
   if(!device) return false;
   const d=Math.hypot((a.x-b.x)*device.width,(a.y-b.y)*device.height);
@@ -539,6 +558,7 @@ function slop(a,b){
 view.addEventListener('pointerdown',e=>{
   byPointer=true;setTimeout(()=>{byPointer=false;});
   if(e.pointerType==='touch') showReadout(ratioAt(e));
+  if(g&&!g2&&!viewOnly&&e.pointerType==='touch'&&device&&device.multiTouch&&connected&&!heldByOther()){e.preventDefault();startSecond(e);return;}
   if(viewOnly||g||(e.pointerType==='mouse'&&e.button!==0)) return;
   e.preventDefault();
   view.focus({preventScroll:true});
@@ -560,6 +580,7 @@ view.addEventListener('pointerdown',e=>{
 view.addEventListener('pointermove',e=>{
   const p=ratioAt(e);
   if(e.pointerType!=='touch') showReadout(p);
+  if(g2&&e.pointerId===g2.id){moveSecond(e);return;}
   if(!g||e.pointerId!==g.id) return;
   g.last=p;
   if(!g.moved&&slop(p,g.start)){g.moved=true;g.dot.classList.remove('long');}
@@ -579,11 +600,13 @@ view.addEventListener('focus',()=>frame.classList.toggle('kbd',!byPointer));
 view.addEventListener('blur',()=>frame.classList.remove('kbd'));
 view.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch'&&!g&&readValue) readout.classList.remove('live');});
 // 拖出画面再松开也收得到 up（setPointerCapture）；被系统取消时按最后的位置抬起。
-view.addEventListener('pointerup',e=>{if(g&&e.pointerId===g.id) endGesture(true,ratioAt(e));});
-view.addEventListener('pointercancel',e=>{if(g&&e.pointerId===g.id) endGesture(true,g.last);});
-view.addEventListener('lostpointercapture',e=>{if(g&&e.pointerId===g.id) endGesture(true,g.last);});
+view.addEventListener('pointerup',e=>{if(g2&&e.pointerId===g2.id) endSecond(true,ratioAt(e));else if(g&&e.pointerId===g.id) endGesture(true,ratioAt(e));});
+view.addEventListener('pointercancel',e=>{if(g2&&e.pointerId===g2.id) endSecond(true,g2.last);else if(g&&e.pointerId===g.id) endGesture(true,g.last);});
+view.addEventListener('lostpointercapture',e=>{if(g2&&e.pointerId===g2.id) endSecond(true,g2.last);else if(g&&e.pointerId===g.id) endGesture(true,g.last);});
 function endGesture(sendUp,p){
   if(!g) return;
+  // 主手指结束时服务端会一并抬起或取消第二根，这里只清掉本地状态。
+  endSecond(false);
   const cur=g;g=null;
   clearTimeout(cur.trailing);clearTimeout(cur.long);
   if(!sendUp){cur.dot.remove();cur.svg.remove();return;}

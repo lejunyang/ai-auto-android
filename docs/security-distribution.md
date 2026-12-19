@@ -274,3 +274,35 @@ BUSY实际触发/人工释放后恢复、两屏同时shutdown及创建失败残�
 - [Managed Google Play 私有 App](https://support.google.com/googleplay/work/answer/9146439)
 - [Android Keystore](https://developer.android.com/privacy-and-security/keystore)
 - [`FLAG_SECURE`](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE)
+
+## App 权限与 MVP 限制
+
+以下两节从根 README 移来，内容未改。
+
+### Android 权限
+
+- INTERNET / ACCESS_NETWORK_STATE 用于 Provider 网络访问与网络状态。
+- CAMERA 用于用户主动触发的二维码扫描；无相机或拒绝权限时可手工输入邀请码。
+- FOREGROUND_SERVICE / FOREGROUND_SERVICE_SPECIAL_USE 用于有通知、可暂停/停止的会话保活。
+- POST_NOTIFICATIONS 用于会话状态通知，Android13+ 运行时授权由用户完成。
+- RECORD_AUDIO 用于按需语音输入，未授权时返回权限缺失，不能据清单声明推定已授权。
+- SYSTEM_ALERT_WINDOW 用于受控悬浮助理，须用户到系统设置手动授权。
+- QUERY_ALL_PACKAGES 用于列出可启动应用并逐包配置授权，不等于获得这些应用的控制权限。
+- AccessibilityService 必须由用户先接受 App 内独立醒目披露，再到系统设置手动
+  启用；App 不能替用户授权。
+- 用户必须配置允许的目标包。前台包不匹配、敏感目标或能力不可用时执行失败关闭。
+- 桌面桥默认关闭，只绑定设备 loopback；每次由用户开启并使用一次性码建立短期会话。
+- ADB 的 USB/无线调试授权属于电脑与设备间的独立信任，必须由设备用户确认。
+
+### MVP 限制
+
+- 仅支持 Android 11 / API 30 及以上；不支持 Root、Shizuku、Device Owner、
+  蓝牙 ADB、互联网远控、OCR 或设备农场。
+- 直接ADB只提供预定义的类型化命令，不提供任意shell；文件传输、判据与虚拟屏同样受各自边界约束。
+- 录制订阅点击、长按、文本、滚动和窗口变化；由 App 执行器发起的 Back、Home、
+  Recents 也会录制。原始触摸、物理系统导航和自由手势不在录制范围内。
+- 普通 Bridge 快照不回传截图；获授权的 debug disposable emulator 原子视觉执行请求
+  是例外，可携带有界 PNG 并在校验/执行后清零。App AI 默认发语义摘要，只有显式允许
+  截图且取得有效授权时才发送有界图像与 observation 上下文。原始 ADB 截图/XML 可能含敏感内容。
+- CLI 可列出但不能编辑录制脚本，也不能向回放传入 secret；MCP 不执行录制回放。
+- 支付、购买、安装、授权和系统安全设置被禁止；发送、提交、删除等动作需要当次确认。

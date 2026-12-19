@@ -40,8 +40,13 @@ type hub struct {
 	client *adb.Client
 	device deviceInfo
 	screen adb.PrimaryDisplay
-	stderr io.Writer
-	logMu  sync.Mutex
+	source screenSource
+	// motion 非空时虚拟屏触摸跟手转发，否则松手后合成手势。
+	motion motionSink
+	// unicode 非空时虚拟屏上的非 ASCII 文字经 App Bridge 在光标处插入。
+	unicode TextBridge
+	stderr  io.Writer
+	logMu   sync.Mutex
 
 	mu                              sync.Mutex
 	viewers                         map[*viewer]bool
@@ -65,6 +70,7 @@ type hub struct {
 func newHub(ctx context.Context, options Options, client *adb.Client, device deviceInfo, screen adb.PrimaryDisplay, stderr io.Writer) *hub {
 	return &hub{
 		ctx: ctx, config: options, client: client, device: device, screen: screen, stderr: stderr,
+		source:  primarySource{client: client, serial: options.Serial},
 		viewers: make(map[*viewer]bool), screenValid: true, codecs: append([]string(nil), options.codecs...),
 		jpegWake: make(chan struct{}, 1), videoWake: make(chan struct{}, 1), keyRequest: make(chan struct{}, 1),
 		inputWake: make(chan struct{}, 1),
@@ -301,7 +307,7 @@ func (h *hub) suspendScreen() {
 	h.screenValid = false
 	h.resetScreen()
 	for v := range h.viewers {
-		v.fail("The primary screen is temporarily unavailable.")
+		v.fail("The " + h.source.name() + " is temporarily unavailable.")
 	}
 	h.updatePipelines()
 }

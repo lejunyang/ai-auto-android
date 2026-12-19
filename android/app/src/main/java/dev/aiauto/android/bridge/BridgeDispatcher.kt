@@ -183,7 +183,10 @@ class BridgeDispatcher(
             METHOD_DEVICE_INFO,
             METHOD_UI_SNAPSHOT,
             METHOD_UI_FOREGROUND,
+            METHOD_UI_WINDOWS,
+            METHOD_UI_TRANSIENT_MESSAGES,
             METHOD_ACTION_EXECUTE,
+            METHOD_TEXT_INSERT,
             METHOD_VISUAL_ACTION_EXECUTE,
             METHOD_RECORDING_LIST,
             METHOD_RECORDING_REPLAY,
@@ -478,7 +481,10 @@ class BridgeDispatcher(
         const val METHOD_DEVICE_INFO = "device.info"
         const val METHOD_UI_SNAPSHOT = "ui.snapshot"
         const val METHOD_UI_FOREGROUND = "ui.foreground"
+        const val METHOD_UI_WINDOWS = "ui.windows"
+        const val METHOD_UI_TRANSIENT_MESSAGES = "ui.transientMessages"
         const val METHOD_ACTION_EXECUTE = "action.execute"
+        const val METHOD_TEXT_INSERT = "text.insert"
         const val METHOD_VISUAL_ACTION_EXECUTE = "visual.action.execute"
         const val METHOD_RECORDING_LIST = "recording.list"
         const val METHOD_RECORDING_REPLAY = "recording.replay"

@@ -63,7 +63,9 @@ template 候选，`actionCommitCount` 固定为 `0`。包、设备、层级或 r
 aactl observe hierarchy --device SERIAL --json
 ```
 
-CLI JSON 数据包含 `format: "uiautomator-xml"`、`xml`、`sizeBytes` 和 `sha256`。CLI 没有 hierarchy 输出文件选项。
+CLI JSON 数据包含 `format: "uiautomator-xml"`、`xml`、`sizeBytes`、`sha256` 和 `generation`。CLI 没有 hierarchy 输出文件选项。
+`generation`（形如 `h1-` 加 16 位十六进制）是界面代号：只看节点的类、id、文字、描述、位置与选中状态，忽略焦点和系统界面，
+同一界面重复读取相同。把它传给动作的 `--expect-generation`（MCP 为 `expectGeneration`）即可在界面变化后拒绝执行。
 
 使用 MCP 时：
 

@@ -13,11 +13,19 @@ const (
 )
 
 type deviceInfo struct {
-	Serial   string `json:"serial"`
-	Model    string `json:"model"`
-	Width    int    `json:"width"`
-	Height   int    `json:"height"`
-	Rotation int    `json:"rotation"`
+	Serial string `json:"serial"`
+	Model  string `json:"model"`
+	// DisplayID 区分主屏（0）与 helper 虚拟屏会话，宿主据此标注画面来源。
+	DisplayID int `json:"displayId"`
+	// LiveTouch 表示按下、移动、抬起实时转发到虚拟屏；false 时松手后才合成手势。
+	LiveTouch bool `json:"liveTouch"`
+	// UnicodeText 表示虚拟屏上的中文等非 ASCII 文字经 App 无障碍服务插入；false 时只支持 ASCII。
+	UnicodeText bool `json:"unicodeText"`
+	// MultiTouch 表示跟手模式可以同时转发第二根手指（`touch` 消息，pointer 1），用于捏合等双指手势。
+	MultiTouch bool `json:"multiTouch"`
+	Width      int  `json:"width"`
+	Height     int  `json:"height"`
+	Rotation   int  `json:"rotation"`
 }
 
 type message map[string]any

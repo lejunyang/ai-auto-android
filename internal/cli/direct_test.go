@@ -170,3 +170,20 @@ func validPNG(t *testing.T) []byte {
 	}
 	return output.Bytes()
 }
+
+// --expect-generation 可出现在任意动作子命令里，只能给一次且须是合法代号。
+func TestTakeExpectGeneration(t *testing.T) {
+	rest, expect, err := takeExpectGeneration([]string{"--device", "S", "--expect-generation", "h1-0123456789abcdef", "--x", "1"})
+	if err != nil || expect != "h1-0123456789abcdef" || len(rest) != 4 || rest[2] != "--x" {
+		t.Fatalf("rest=%v expect=%q err=%v", rest, expect, err)
+	}
+	for _, args := range [][]string{
+		{"--expect-generation"},
+		{"--expect-generation", "bogus"},
+		{"--expect-generation", "h1-0123456789abcdef", "--expect-generation", "h1-0123456789abcdef"},
+	} {
+		if _, _, err := takeExpectGeneration(args); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}

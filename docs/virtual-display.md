@@ -78,6 +78,7 @@ BACK 直接作用于应用，在根页面会退出，**不会先收键盘**。st
 | display close | --display N；只能关闭 helper 拥有的正整数显示，销毁其上内容 |
 | observe screenshot / hierarchy | 可选 --display N；截图须 --output PATH |
 | action tap / swipe / long-press / text / key / launch | 在原参数外接受 --display N |
+| assist | `--display N` 在浏览器实时查看并人工操作该屏（helper 支持时为 H.264，否则 JPEG），见[浏览器人工操作](assist.md) |
 | action sleep / wake | 只作用于主屏，不接受 --display；MCP 不开放这两个动作 |
 
 宽、高各 128..2048 像素，dpi 72..640，最多同时两块屏。create 不接受原始 flags 或 socket；helper 的部署路径只由 CLI start 接受。使用 create 实际返回的编号，重建后编号可能变化：
@@ -178,6 +179,25 @@ helper 每 2 秒向虚拟屏电源组上报活动，只能保住已唤醒的组�
 已在主屏运行的应用再向虚拟屏启动时，整个任务可能移过去，不自动另开实例。
 观察和输入失败不提供主屏回退；App AI 原有的凭据锁暂停边界保持。
 
+### 锁屏后继续运行（操作员显式开启）
+
+```bash
+aactl display start --device SERIAL --virtual-camera --json
+aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --allow-when-locked --json
+```
+
+`--allow-when-locked` 让这块屏在手机锁屏时仍可被电脑查看和操作，用于锁屏挂机。打开后，任何能连上这台电脑 ADB 的人
+都能在锁屏状态下操作该屏上的应用并看到画面，所以有以下限制：
+
+- 默认关闭，只有 CLI 的 `display create` 能打开；MCP 的建屏工具没有这个参数，AI 打不开。
+- 需要 API 34+，且 helper 由 `--virtual-camera` 启动以建立伴生设备关联；helper 用它创建锁状态为始终解锁的虚拟设备。
+  系统不放行时返回 `UNSUPPORTED_API` 并说明原因，不会退回普通屏。
+- 创建后手机通知栏出现提示；手机锁定后再次解锁时，helper 在 2 秒内自动关闭该屏，并把通知改为已关闭。
+  `cmd notification` 发的通知可被划掉，划掉不影响自动关闭。
+- 不能与 `--camera back` 同用。`display list` 每屏返回 `whenLocked`：`allow` 或 `pause`。
+
+这一能力还没有在任何设备上验证，见[设备验收清单](dd-remote-acceptance.md)第 6 步。
+
 ## 焦点实测与验收证据
 
 设备为 osdk-test-35，API35/google_apis/x86_64，主屏320×640/160dpi、en-US、导航模式2，
@@ -245,3 +265,29 @@ CLI 的 AACTL_ADB_PATH 指向实际 adb.exe；Git Bash 先 export MSYS_NO_PATHCO
 只允许一次性模拟器：steal 回归会设置测试 PIN/超时并在 finally 恢复；输入基线脚本绝不保存网络。
 失败先保存限额脱敏层级、截图、系统分段、实际响应与时间线，再清理。
 制品在忽略的 scripts/emulator/build/ 下，不提交截图、APK 或缓存。
+
+## 状态摘要
+
+以下内容从根 README 移来，未改动。
+
+`N` 使用 create 返回的编号。按显示的层级是窗口列表，`format=uiautomator-windows-xml`；
+普通层级读取的是活动窗口，虚拟屏有焦点时可能返回虚拟屏内容。凭据锁定拒绝取帧；
+组休眠后必须关闭重建，其上应用内容会销毁。已在主屏运行的应用向虚拟屏启动会整体
+移过去。API33 无法查询显示组唤醒状态，真机/OEM 与 API33/34 兼容性尚未验收。
+MCP 已提供四个虚拟屏管理工具，以及带 displayId 的截图/层级和六类既有动作；
+helper 启停仍只有 CLI，App Bridge 尚无多显示出口。focus 默认 isolated，保护主屏输入，
+但虚拟屏没有输入法且主屏息屏时读不到层级；steal 可息屏挂机，会打断主屏输入法。
+API33 两策略均无法隔离；0 明确主屏且不要求 helper。isolated 的 BACK 直接作用于应用，
+空屏返回 DISPLAY_EMPTY；无窗口输出返回 WINDOWS_UNAVAILABLE。helper 协议已升 v2，
+升级前先用旧 CLI 停止 v1 helper，再更新 CLI/helper 并启动。完整参数、选择建议与证据见本页上文。
+
+API35+ 支持的设备可由操作员使用 `display start --virtual-camera`，再用
+`display create ... --camera back` 和 CLI `camera set-image --display N --image PATH`
+指定静态 PNG/JPEG。MCP 创建屏支持可选 `camera:"back"`，启停、图片路径与相机权限
+仍由操作员/用户处理。NX888J/API36 的isolated/fixture/640×480读回、切图和33分钟单流已由集成方与负责人验收；需用户默认设备+虚拟设备两处CAMERA授权。其它档位、steal读回、IME/息屏及自动重连真机效果仍待验，见[虚拟摄像头](virtual-camera.md)。
+操作员可用`display stop --device SERIAL --keep-camera-association`保留关联供重启复用；
+设备将常驻shell伴生关联及既有虚拟CAMERA授权，归还前以不带开关stop移除（无helper也可）。
+b6956单机已验证关联10及虚拟CAMERA授权跨手机/helper重启保留，无新权限框且实际读回；不保证其它ROM或新关联继承，MCP不开放此开关。
+摄像头屏关闭先移除显示、最多等6秒流关闭再注销；VIRTUAL_CAMERA_BUSY时保留helper/关联，
+请操作员让应用释放相机再重试。出流时禁止kill helper；A16系统卡死可能只能由负责人重启恢复。
+2026-11-19集成方以70f8ae3构建在b6956单机验证：close、带开关stop、默认stop三种出流拆除路径各1次未卡死；BUSY实际触发/人工恢复、两屏shutdown及创建残留仍待验，不能外推所有时序安全。

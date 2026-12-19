@@ -73,10 +73,12 @@ JSON 字符串接受标准转义。
 | 方法及请求字段 | `result` |
 | --- | --- |
 | `hello` | `protocolVersion:2`、`apiLevel:int`、`supported:bool`、`capabilities`、`limits` |
-| `display.create`, `width:int`, `height:int`, `dpi:int`, 可选 `focus:"isolated"|"steal"` | `displayId:int`, `width:int`, `height:int`, `dpi:int`, `focus:string`, `focusIsolated:bool` |
+| `display.create`, `width:int`, `height:int`, `dpi:int`, 可选 `focus:"isolated"|"steal"`、`whenLocked:"allow"` | `displayId:int`, `width:int`, `height:int`, `dpi:int`, `focus:string`, `focusIsolated:bool`, `whenLocked:"allow"|"pause"` |
 | `display.list` | `displays:[{displayId,width,height,dpi,focus,focusIsolated}]` |
 | `display.close`, `displayId:int` | `displayId:int`, `closed:true` |
 | `display.capture`, `displayId:int` | `displayId:int`, `width:int`, `height:int`, `format:"png"`, `bytes:int`，随后是恰好 `bytes` 字节 PNG |
+| `input.motion`, `displayId:int`, `action:"down"|"move"|"up"|"cancel"`, `x:int`, `y:int`，可选 `pointerId:0..9` | `displayId:int`, `action:string`, `pointerId:int`, `injected:bool`, `pointers:int` |
+| `display.stream`, `displayId:int`, `bitRate:int` | `displayId:int`, `width:int`, `height:int`, `codec:"h264"`, `format:"annexb"`，随后连接持续输出 H.264 Annex B 字节流 |
 | `status` | `credentialLocked:bool`、`displays:[{displayId,width,height,dpi,focus,focusIsolated,state,displayGroupId,groupAwake}]`、`keepAwakeIntervalMs:2000`、`lastActivityUptimeMs:int`、`keepAwakeError:string|null` |
 | `shutdown` | `stopped:true` |
 
@@ -87,6 +89,7 @@ JSON 字符串接受标准转义。
 {"id":2,"method":"display.create","width":720,"height":1280,"dpi":240,"focus":"isolated"}
 {"id":3,"method":"display.list"}
 {"id":4,"method":"display.capture","displayId":2}
+{"id":5,"method":"input.motion","displayId":2,"action":"down","x":360,"y":640}
 {"id":5,"method":"status"}
 {"id":6,"method":"display.close","displayId":2}
 {"id":7,"method":"shutdown"}
@@ -97,16 +100,46 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 调用方应先检查协议版本与上限再分配读取缓冲，不根据 EOF 判断帧长度。
 
 `hello.capabilities` 包含 `virtualDisplay`（API 33+）、`binaryPng:true`、
-`credentialLockGuard:true`、`groupAwakeQuery`（API 34+）、`focusIsolation`（API 34+）；`limits` 包含
-`maxMessageBytes`、`maxFrameBytes`、`maxDisplays`、`minDimension`、`maxDimension`、
+`credentialLockGuard:true`、`groupAwakeQuery`（API 34+）、`focusIsolation`（API 34+）、
+`motionInjection:true`、`multiTouch:true`、`h264Stream:true`、`unlockedDisplay`（有伴生设备关联且 API 34+）；`limits` 包含
+`maxMessageBytes`、`maxFrameBytes`、`maxDisplays`、`maxPointers`、`minDimension`、`maxDimension`、
 `minDpi`、`maxDpi`，值与预算表一致。API <33 可调用 `hello` 并得到
 `supported:false`；`display.create` 返回 `UNSUPPORTED_API`。
+
+`input.motion` 是跟手触摸注入：每个请求仍是一次连接一条消息，按下、移动、抬起分别发送。
+它不进入取帧所用的全局锁，避免排在 PNG 编码之后。约束如下：
+
+- 只接受本进程拥有的虚拟屏，主屏 0 与已关闭的屏返回 `DISPLAY_NOT_FOUND`。
+- `x`、`y` 必须落在该屏宽高之内，否则 `INVALID_ARGUMENT`。
+- 每块屏一个手势，最多 10 根手指，`pointerId` 缺省为 0（旧客户端不带它，行为不变）。第一根按下注入 DOWN，
+  之后的按下注入 POINTER_DOWN；抬起非最后一根注入 POINTER_UP，最后一根注入 UP；每个事件都带全部手指的当前坐标。
+- 某根手指 `move`/`up` 时它不在手势里返回 `INVALID_ARGUMENT`；已按下的手指再次 `down` 会先给整个旧手势注入取消；
+  `cancel` 取消整个手势，没有手势时成功但 `injected:false`。
+- `down` 前检查凭据锁，锁定时返回 `DEVICE_LOCKED`；移动和抬起不重复检查，避免每帧多次查询。
+- 事件以异步模式注入，`injected:true` 只表示框架接受了事件，不表示应用已经处理。
+- 关闭屏或停止 helper 会丢弃该屏的手势状态，不补发抬起。
+
+`display.stream` 是虚拟屏的 H.264 推流，是唯一不遵守“一次连接一条消息、10 秒期限”的方法：
+
+- 成功头之后，同一连接持续输出编码器的原始 Annex B 输出（先是 SPS/PPS，再是各帧），没有分帧头，直到连接结束。
+- 客户端在连接上写一个 `k` 字节请求尽快出关键帧，其他字节忽略；关闭连接即停止推流。
+- `bitRate` 限 500000..20000000。编码尺寸取虚拟屏宽高向下取偶，帧率上限 30，约 2 秒一个关键帧；
+  画面静止时编码器每 100ms 重复上一帧，便于及时发现断开。
+- 推流期间画面经 GL 同时画到编码器和原来的 ImageReader，`display.capture` 照常可用；结束后虚拟屏接回 ImageReader。
+- 开始前按取帧规则检查凭据锁与显示组唤醒；推流期间每秒复查，锁定或休眠即断流。
+- 每块屏同时只能有一路推流；带虚拟摄像头的屏不支持推流。编码器或 GL 管线起不来时返回 `ENCODER_UNAVAILABLE`。
+- 关闭屏或停止 helper 会先停推流。一路推流占用一个连接名额（共 4 个）。
+- 这条路径尚未在真机或模拟器上验证，见下文验证边界。
 
 摄像头扩展保留协议 v2。`capabilities.virtualCamera` 表示本次启动是否显式启用入口，
 不表示 GPU 或系统服务已经通过实际出流验收；`virtualCameraUser` 返回启动用户用于精确停止清理。
 旧helper缺少能力位时，新客户端给VIRTUAL_CAMERA_NOT_ENABLED，不发送未知摄像头字段。
 
 - `display.create` 可选 `camera:"back"`；普通请求字段和 DisplayManager 路径保持。
+- `display.create` 可选 `whenLocked:"allow"`（只接受这一个值，不能与 `camera` 同用）：用伴生设备关联创建
+  `LOCK_STATE_ALWAYS_UNLOCKED` 的虚拟设备并在其上建屏。该屏的取帧、推流与按下跳过凭据锁检查；创建时用
+  `cmd notification post` 在手机上发提示；保活定时器看到锁定后又解锁时自动关闭该屏并把提示改为已关闭。
+  系统不放行时返回 `UNSUPPORTED_API`，不退回普通屏。
 - `camera.setImage` 请求必须有 `id,method,displayId,path`，path仅接受
   `/data/local/tmp/aactl-camera-UUID.img` 的随机v4 UUID模式，响应 `displayId,imageSet:true`。
 - 摄像头屏的create/list/status对象增加 `camera:"back"`、`displayFlags` 和
@@ -169,7 +202,7 @@ API 34+ 的 `groupAwake` 来自 `IPowerManager.isDisplayInteractive(displayId)`�
 | --- | --- |
 | `INVALID_REQUEST` | JSON、字段集合、字段类型或整数字面量非法 |
 | `UNKNOWN_METHOD` | 方法不属于固定集合 |
-| `INVALID_ARGUMENT` | 宽高/dpi 超范围，或 focus 不属于 isolated/steal |
+| `INVALID_ARGUMENT` | 宽高/dpi 超范围，focus 不属于 isolated/steal，或触摸动作、坐标、手势顺序非法 |
 | `MESSAGE_TOO_LARGE` | 请求行或响应头超预算；拒绝后关闭连接，不继续读超长输入 |
 | `FRAME_TOO_LARGE` | PNG 编码超预算；不发送任何帧体 |
 | `VIRTUAL_CAMERA_BUSY` | 活动流6秒未排空；Go标记retryable=true/CLI退出4，先由操作员释放应用相机再重试close/stop，禁止kill helper |
@@ -181,6 +214,7 @@ API 34+ 的 `groupAwake` 来自 `IPowerManager.isDisplayInteractive(displayId)`�
 | `DISPLAY_ASLEEP` | 显示组明确未唤醒或显示状态非 ON，拒绝帧；关闭并重建虚拟屏（其上应用被销毁） |
 | `LOCK_STATE_UNAVAILABLE` | 无法可靠读取当前用户锁定状态，拒绝帧并跳过保活 |
 | `CAPTURE_FAILED` | PNG 编码器返回失败 |
+| `ENCODER_UNAVAILABLE` | H.264 编码器或 GL 分流管线无法启动；调用方改用 PNG 取帧 |
 | `FRAMEWORK_ERROR` | 固定框架接口或隐藏 API 调用失败，详情仅在设备日志 |
 | `SHUTTING_DOWN` | 并发请求遇到已停止的后端 |
 | `VIRTUAL_CAMERA_NOT_ENABLED` | 未以摄像头模式启动，或目标普通屏没有摄像头；提示操作员重新启动/创建 |
@@ -248,6 +282,9 @@ BACK/空屏/重启、息屏取帧/输入及唤醒后层级恢复均通过。对�
 旧搜索基线的失败仍保留在历史记录，未计为成功。MCP stdio在Round26三个冷启动完整通过，两策略均由MCP创建并完成列表/状态/观察/六类动作/关闭；
 helper启停仍只有CLI，20个MCP工具与三道既有风险门边界保持。
 API33/34、真机/OEM仍留待后续任务，不把标志能力字段当成这些平台的实测结论。
+
+`input.motion` 与 `display.stream` 只有 JVM 纯逻辑测试和对 Android 15 框架 jar 的编译检查，尚未在模拟器或真机上运行；
+`motionInjection`、`h264Stream` 能力位只说明方法存在，不代表注入或 GL 分流已在任何平台实测。
 
 ### 摄像头待释放状态（BUSY实际触发仍待验）
 

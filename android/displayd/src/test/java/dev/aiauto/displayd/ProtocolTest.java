@@ -19,6 +19,15 @@ public class ProtocolTest {
         assertEquals(7, r.id()); assertEquals(720, r.width()); assertEquals(1280, r.height());
         assertEquals(240, r.dpi());
         assertEquals("isolated", r.focus());
+        assertFalse(r.allowWhenLocked());
+    }
+    @Test public void parsesWhenLockedOnlyAsAllow() throws Exception {
+        String base = "{\"id\":1,\"method\":\"display.create\",\"width\":720,\"height\":1280,\"dpi\":240";
+        assertTrue(read(base + ",\"whenLocked\":\"allow\"}\n").allowWhenLocked());
+        rejects(base + ",\"whenLocked\":\"pause\"}\n", "INVALID_ARGUMENT");
+        rejects(base + ",\"whenLocked\":1}\n", "INVALID_ARGUMENT");
+        rejects(base + ",\"whenLocked\":\"allow\",\"camera\":\"back\"}\n", "INVALID_ARGUMENT");
+        rejects("{\"id\":1,\"method\":\"display.close\",\"displayId\":2,\"whenLocked\":\"allow\"}\n", "INVALID_REQUEST");
     }
     @Test public void parsesOnlyTheTwoFocusPolicies() throws Exception {
         for (String focus : new String[]{"isolated", "steal"}) {
@@ -36,6 +45,29 @@ public class ProtocolTest {
             assertEquals(method, read("{\"id\":0,\"method\":\"" + method + "\"}\n").method());
         for (String method : new String[]{"display.close", "display.capture"})
             assertEquals(4, read("{\"id\":1,\"method\":\"" + method + "\",\"displayId\":4}\n").displayId());
+    }
+    @Test public void parsesMotion() throws Exception {
+        var r = read("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"move\",\"x\":10,\"y\":20}\n");
+        assertEquals("input.motion", r.method()); assertEquals(4, r.displayId());
+        assertEquals("move", r.action()); assertEquals(10, r.x()); assertEquals(20, r.y());
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"press\",\"x\":10,\"y\":20}\n", "INVALID_ARGUMENT");
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":10}\n", "INVALID_REQUEST");
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":1,\"x\":10,\"y\":20}\n", "INVALID_REQUEST");
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":-1,\"y\":20}\n", "INVALID_REQUEST");
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":1,\"y\":2,\"pointer\":1}\n", "INVALID_REQUEST");
+        assertEquals(0, r.pointerId());
+        var second = read("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":1,\"y\":2,\"pointerId\":1}\n");
+        assertEquals(1, second.pointerId());
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":1,\"y\":2,\"pointerId\":10}\n", "INVALID_ARGUMENT");
+        rejects("{\"id\":3,\"method\":\"input.motion\",\"displayId\":4,\"action\":\"down\",\"x\":1,\"y\":2,\"pointerId\":\"1\"}\n", "INVALID_REQUEST");
+    }
+    @Test public void parsesStream() throws Exception {
+        var r = read("{\"id\":3,\"method\":\"display.stream\",\"displayId\":4,\"bitRate\":4000000}\n");
+        assertEquals("display.stream", r.method()); assertEquals(4, r.displayId()); assertEquals(4000000, r.bitRate());
+        rejects("{\"id\":3,\"method\":\"display.stream\",\"displayId\":4,\"bitRate\":499999}\n", "INVALID_ARGUMENT");
+        rejects("{\"id\":3,\"method\":\"display.stream\",\"displayId\":4,\"bitRate\":20000001}\n", "INVALID_ARGUMENT");
+        rejects("{\"id\":3,\"method\":\"display.stream\",\"displayId\":4}\n", "INVALID_REQUEST");
+        rejects("{\"id\":3,\"method\":\"display.stream\",\"displayId\":4,\"bitRate\":4000000,\"width\":720}\n", "INVALID_REQUEST");
     }
     @Test public void rejectsUnknownMethod() throws Exception {
         rejects("{\"id\":1,\"method\":\"exec\"}\n", "UNKNOWN_METHOD");

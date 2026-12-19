@@ -27,7 +27,11 @@ import java.util.Map;
 
 /** 功能用途：封装固定的 Android 框架调用，管理虚拟屏所有权、锁定边界和取帧生命周期。 */
 final class AndroidBackend implements AutoCloseable {
-    record Reply(Map<String, Object> result, byte[] png) {}
+    /** 推流回复在写完 JSON 头后接管连接，直到客户端断开或推流结束。 */
+    interface Streamer { void run(java.io.InputStream in, java.io.OutputStream out); }
+    record Reply(Map<String, Object> result, byte[] png, Streamer stream) {
+        Reply(Map<String, Object> result, byte[] png) { this(result, png, null); }
+    }
     private final Map<Integer, Screen> screens = new LinkedHashMap<>();
     // 创建失败的意外活动流也必须保留引用，防止GC/Binder死亡隐式注销；通过shutdown重试。
     private final List<Screen> pendingCreations = new ArrayList<>();
@@ -39,7 +43,13 @@ final class AndroidBackend implements AutoCloseable {
     private Method interactive;
     private String keepAwakeError;
     private long lastActivityUptimeMs;
-    private boolean closed;
+    private volatile boolean closed;
+    // 跟手注入不进全局锁，避免排在 PNG 编码之后；尺寸表与手势表各自线程安全。
+    private final Map<Integer, int[]> motionSizes = new java.util.concurrent.ConcurrentHashMap<>();
+    // 显式开启锁屏挂机的屏；跟手注入不进全局锁，所以用并发集合。
+    private final java.util.Set<Integer> unlockedIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final MotionPolicy.Gestures gestures = new MotionPolicy.Gestures();
+    private final MotionInjector injector = new MotionInjector();
     private final int cameraAssociation;
     private final int cameraUser;
     private Context cameraContext;
@@ -118,6 +128,7 @@ final class AndroidBackend implements AutoCloseable {
     Reply execute(Protocol.Request request) throws Exception {
         // 在排队进入全局锁前开始计时，多个关闭请求不得各自再追加完整六秒等待。
         long releaseDeadline = CameraRelease.deadline();
+        if (request.method().equals("input.motion")) return motion(request);
         synchronized (this) {
         if (closed) throw new Protocol.Failure("SHUTTING_DOWN", "helper is stopping");
         Map<String, Object> result;
@@ -128,9 +139,10 @@ final class AndroidBackend implements AutoCloseable {
                             "binaryPng", true, "credentialLockGuard", true,
                             "groupAwakeQuery", Build.VERSION.SDK_INT >= 34,
                             "focusIsolation", Build.VERSION.SDK_INT >= 34,
-                            "virtualCamera", cameraAssociation > 0),
+                            "virtualCamera", cameraAssociation > 0, "motionInjection", true, "multiTouch", true, "h264Stream", true,
+                            "unlockedDisplay", cameraAssociation > 0 && Build.VERSION.SDK_INT >= 34),
                     "limits", Protocol.fields("maxMessageBytes", Policy.MAX_MESSAGE_BYTES,
-                            "maxFrameBytes", Policy.MAX_FRAME_BYTES, "maxDisplays", Policy.MAX_DISPLAYS,
+                            "maxFrameBytes", Policy.MAX_FRAME_BYTES, "maxDisplays", Policy.MAX_DISPLAYS, "maxPointers", MotionPolicy.MAX_POINTERS,
                             "minDimension", 128, "maxDimension", 2048, "minDpi", 72, "maxDpi", 640));
             case "display.create" -> {
                 int flags = Policy.flags(Build.VERSION.SDK_INT, request.focus());
@@ -139,7 +151,11 @@ final class AndroidBackend implements AutoCloseable {
                 initialize();
                 Screen screen = new Screen(request.width(), request.height(), request.dpi(), request.focus());
                 try {
-                    if (request.camera().isEmpty()) {
+                    if (request.allowWhenLocked()) {
+                        screen.unlocked = new UnlockedDisplayBackend();
+                        screen.display = screen.unlocked.create(cameraContext(), cameraAssociation, screen.width,
+                                screen.height, screen.dpi, screen.reader.getSurface(), flags);
+                    } else if (request.camera().isEmpty()) {
                         screen.display = displays.createVirtualDisplay("aactl-displayd", screen.width, screen.height,
                                 screen.dpi, screen.reader.getSurface(), flags);
                     } else {
@@ -162,6 +178,12 @@ final class AndroidBackend implements AutoCloseable {
                     int id = screen.display.getDisplay().getDisplayId();
                     if (screen.camera != null) screen.actualFlags = screen.display.getDisplay().getFlags();
                     screens.put(id, screen);
+                    motionSizes.put(id, new int[] {screen.width, screen.height});
+                    if (screen.unlocked != null) {
+                        screen.watch = new UnlockPolicy.Watch();
+                        unlockedIds.add(id);
+                        notifyUnlocked(id, true);
+                    }
                     keepAwake();
                     result = screen.describe(id, false);
                 } catch (Exception error) {
@@ -194,7 +216,9 @@ final class AndroidBackend implements AutoCloseable {
                 Screen screen = owned(request.displayId());
                 // BUSY时保留原编号和容量；显示已移除，只有相机资源仍待回调排空。
                 if (screen.camera == null) screens.remove(request.displayId());
+                motionSizes.remove(request.displayId()); gestures.forget(request.displayId());
                 screen.close(releaseDeadline); screens.remove(request.displayId());
+                if (unlockedIds.remove(request.displayId())) notifyUnlocked(request.displayId(), false);
                 result = Protocol.fields("displayId", request.displayId(), "closed", true);
             }
             case "display.capture" -> {
@@ -207,6 +231,34 @@ final class AndroidBackend implements AutoCloseable {
                 return new Reply(Protocol.fields("displayId", request.displayId(), "width", screen.width,
                         "height", screen.height, "format", "png", "bytes", png.length), png);
             }
+            case "display.stream" -> {
+                Screen screen = owned(request.displayId());
+                if (screen.camera != null)
+                    throw new Protocol.Failure("INVALID_ARGUMENT", "H.264 streaming is not available on camera displays");
+                if (screen.tee != null) throw new Protocol.Failure("INVALID_ARGUMENT", "display is already streaming");
+                captureAllowed(request.displayId());
+                int id = request.displayId();
+                VideoTee tee;
+                try {
+                    tee = VideoTee.start(screen.display, screen.reader.getSurface(),
+                            VideoPolicy.even(screen.width), VideoPolicy.even(screen.height), request.bitRate());
+                } catch (Exception error) {
+                    error.printStackTrace(System.err);
+                    throw new Protocol.Failure("ENCODER_UNAVAILABLE", "H.264 encoder or GL pipeline could not start");
+                }
+                screen.tee = tee;
+                return new Reply(Protocol.fields("displayId", id, "width", tee.width, "height", tee.height,
+                        "codec", "h264", "format", "annexb"), null, (in, out) -> {
+                    try {
+                        tee.run(in, out, () -> {
+                            try { captureAllowed(id); return true; }
+                            catch (Exception locked) { return false; }
+                        });
+                    } finally {
+                        synchronized (AndroidBackend.this) { if (screen.tee == tee) screen.tee = null; }
+                    }
+                });
+            }
             case "status" -> result = Protocol.fields("credentialLocked", credentialLocked(),
                     "displays", describe(true), "keepAwakeIntervalMs", 2000,
                     "pendingCameraReleases", pendingCreations.size(),
@@ -218,6 +270,23 @@ final class AndroidBackend implements AutoCloseable {
         }
     }
 
+    // 只接受本进程拥有的虚拟屏；按下前检查凭据锁，锁定时不向任何屏注入新手势。
+    private Reply motion(Protocol.Request request) throws Exception {
+        if (closed) throw new Protocol.Failure("SHUTTING_DOWN", "helper is stopping");
+        int[] size = motionSizes.get(request.displayId());
+        if (size == null) throw new Protocol.Failure("DISPLAY_NOT_FOUND", "display is not owned by this helper");
+        MotionPolicy.bounds(request.x(), request.y(), size[0], size[1]);
+        if (request.action().equals("down") && !unlockedIds.contains(request.displayId()) && credentialLocked())
+            throw new Protocol.Failure("DEVICE_LOCKED", "device is credential locked");
+        MotionPolicy.Step step = gestures.step(request.displayId(), request.action(), request.pointerId(),
+                request.x(), request.y(), SystemClock.uptimeMillis());
+        if (step.cancel() != null) injector.inject(request.displayId(), step.cancel());
+        if (step.inject()) injector.inject(request.displayId(), step.event());
+        return new Reply(Protocol.fields("displayId", request.displayId(), "action", request.action(),
+                "pointerId", request.pointerId(), "injected", step.inject(),
+                "pointers", step.inject() ? step.event().ids().length : 0), null);
+    }
+
     private Screen owned(int id) throws Protocol.Failure {
         Screen screen = screens.get(id);
         if (screen == null) throw new Protocol.Failure("DISPLAY_NOT_FOUND", "display is not owned by this helper");
@@ -225,13 +294,43 @@ final class AndroidBackend implements AutoCloseable {
     }
 
     private void captureAllowed(int id) throws Exception {
-        // 先查凭据锁，锁定时不触碰任何电源操作；查询失败也不得发送帧。
-        Policy.captureAllowed(credentialLocked());
+        // 先查凭据锁，锁定时不触碰任何电源操作；查询失败也不得发送帧。显式开启锁屏挂机的屏不受锁定限制。
+        boolean locked = !unlockedIds.contains(id) && credentialLocked();
+        Policy.captureAllowed(locked);
         Display current = displays.getDisplay(id);
         if (current == null || !current.isValid())
             throw new Protocol.Failure("DISPLAY_NOT_FOUND", "display was removed by system");
         Boolean awake = interactive == null ? null : (Boolean) interactive.invoke(power, id);
-        Policy.captureAllowed(credentialLocked(), awake, current.getState());
+        Policy.captureAllowed(locked, awake, current.getState());
+    }
+
+    /** 锁屏挂机屏在主人锁定后又解锁时自动关闭；由保活定时器每 2 秒调用。 */
+    private void closeUnlockedAfterUnlock() {
+        if (unlockedIds.isEmpty()) return;
+        boolean locked;
+        try { locked = credentialLocked(); }
+        catch (Exception error) { return; }
+        for (int id : new ArrayList<>(unlockedIds)) {
+            Screen screen = screens.get(id);
+            if (screen == null || screen.watch == null || !screen.watch.observe(locked)) continue;
+            unlockedIds.remove(id);
+            motionSizes.remove(id); gestures.forget(id);
+            try { screen.close(CameraRelease.deadline()); }
+            catch (Exception error) { System.err.println("unlocked display close failed: " + error.getClass().getSimpleName()); }
+            screens.remove(id);
+            notifyUnlocked(id, false);
+        }
+    }
+
+    // shell 身份可用 cmd notification 发通知；同一 tag 再发一次即替换为“已关闭”，cmd 没有撤销子命令。
+    private static void notifyUnlocked(int id, boolean active) {
+        String text = active
+                ? "Virtual display " + id + " stays usable from the connected computer while this phone is locked. It closes when you next unlock."
+                : "Virtual display " + id + " that stayed usable while locked is now closed.";
+        try {
+            new ProcessBuilder("cmd", "notification", "post", "-S", "bigtext", "-t", "aactl virtual display",
+                    "aactl-unlocked-" + id, text).redirectErrorStream(true).start();
+        } catch (Exception error) { System.err.println("unlocked display notification failed: " + error.getClass().getSimpleName()); }
     }
 
     private List<Object> describe(boolean status) throws Exception {
@@ -242,6 +341,8 @@ final class AndroidBackend implements AutoCloseable {
 
     synchronized void keepAwake() {
         if (closed || screens.isEmpty()) return;
+        closeUnlockedAfterUnlock();
+        if (screens.isEmpty()) return;
         try {
             if (!Policy.shouldKeepAwake(credentialLocked(), screens.size())) return;
             for (int id : screens.keySet()) {
@@ -260,6 +361,9 @@ final class AndroidBackend implements AutoCloseable {
 
     private synchronized void close(long deadline) throws Exception {
         if (closed) return;
+        motionSizes.clear(); gestures.clear();
+        for (int id : new ArrayList<>(unlockedIds)) notifyUnlocked(id, false);
+        unlockedIds.clear();
         List<CameraRelease.CloseAction> releases = new ArrayList<>();
         for (var entry : new ArrayList<>(screens.entrySet())) {
             releases.add(until -> {
@@ -284,6 +388,11 @@ final class AndroidBackend implements AutoCloseable {
         final ImageReader reader;
         VirtualDisplay display;
         VirtualCameraBackend camera;
+        // 非空表示该屏建在始终解锁的虚拟设备上，锁屏时仍可交互；watch 记录锁定历史以便解锁后自动关闭。
+        UnlockedDisplayBackend unlocked;
+        UnlockPolicy.Watch watch;
+        // 非空表示正在推流：画面经 GL 分流，ImageReader 仍收到同样的帧。
+        VideoTee tee;
         private Image latest;
         private boolean released;
         private boolean displayReleased, releasePending;
@@ -306,7 +415,8 @@ final class AndroidBackend implements AutoCloseable {
             Display current = display.getDisplay();
             Map<String, Object> description = Protocol.fields("displayId", id, "width", width,
                     "height", height, "dpi", dpi, "focus", focus,
-                    "focusIsolated", Policy.focusIsolated(Build.VERSION.SDK_INT, focus));
+                    "focusIsolated", Policy.focusIsolated(Build.VERSION.SDK_INT, focus),
+                    "whenLocked", unlocked != null ? "allow" : "pause");
             if (camera != null) {
                 description.put("camera", "back");
                 Map<String, Object> cameraInfo = camera.describe();
@@ -376,14 +486,18 @@ final class AndroidBackend implements AutoCloseable {
         @Override public void close() throws Exception { close(CameraRelease.deadline()); }
         void close(long deadline) throws Exception {
             if (released) return;
+            if (tee != null) { tee.stop(); tee = null; }
             if (camera == null) {
                 // 普通DisplayManager屏继续使用既有立即释放路径，不引入相机排空状态。
                 synchronized (this) {
                     released = true;
                     try { if (display != null) display.release(); }
                     finally {
-                        try { if (latest != null) { latest.close(); latest = null; } }
-                        finally { reader.close(); }
+                        try { if (unlocked != null) { unlocked.close(); unlocked = null; } }
+                        finally {
+                            try { if (latest != null) { latest.close(); latest = null; } }
+                            finally { reader.close(); }
+                        }
                     }
                 }
                 return;

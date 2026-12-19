@@ -114,6 +114,7 @@ type observeOutput struct {
 	SizeBytes  int                         `json:"sizeBytes,omitempty"`
 	SHA256     string                      `json:"sha256,omitempty"`
 	XML        string                      `json:"xml,omitempty"`
+	Generation string                      `json:"generation,omitempty"`
 	Snapshot   *service.SemanticSnapshot   `json:"snapshot,omitempty"`
 	Recordings *[]service.RecordingSummary `json:"recordings,omitempty"`
 	Count      *int                        `json:"count,omitempty"`
@@ -274,6 +275,8 @@ type actionInput struct {
 	// Direction 与 Amount 仅 ui.scroll 使用；Amount 是屏幕占比而非像素。
 	Direction string  `json:"direction,omitempty"`
 	Amount    float64 `json:"amount,omitempty"`
+	// ExpectGeneration 是 android_observe hierarchy 返回的界面代号；执行前界面已变则拒绝。
+	ExpectGeneration string `json:"expectGeneration,omitempty"`
 }
 
 type recordingReplayInput struct {
@@ -448,14 +451,15 @@ func newServer(
 			return nil, observeOutput{}, err
 		}
 		output := observeOutput{
-			DisplayID: input.DisplayID,
-			Device:    result.Device,
-			Kind:      result.Kind,
-			Format:    result.Format,
-			SizeBytes: result.SizeBytes,
-			SHA256:    result.SHA256,
-			XML:       result.XML,
-			Snapshot:  result.Snapshot,
+			DisplayID:  input.DisplayID,
+			Device:     result.Device,
+			Kind:       result.Kind,
+			Format:     result.Format,
+			SizeBytes:  result.SizeBytes,
+			SHA256:     result.SHA256,
+			XML:        result.XML,
+			Generation: result.Generation,
+			Snapshot:   result.Snapshot,
 		}
 		if result.Kind != service.ObserveScreenshot {
 			return nil, output, nil
@@ -469,7 +473,7 @@ func newServer(
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        ToolActionExecute,
-		Description: "Execute one low-risk typed ADB action on an explicitly selected Android device. The server enforces a model-action allowlist and rejects destructive or high-risk actions. displayId supports tap, swipe, longClick, pressKey, ASCII setText and launch only; scroll uses primary screen dimensions and rejects displayId.",
+		Description: "Execute one low-risk typed ADB action on an explicitly selected Android device. The server enforces a model-action allowlist and rejects destructive or high-risk actions. displayId supports tap, swipe, longClick, pressKey, ASCII setText and launch only; scroll uses primary screen dimensions and rejects displayId. Pass expectGeneration from android_observe hierarchy to refuse the action with OBSERVATION_STALE if the screen changed since then.",
 		InputSchema: actionSchema(),
 		Annotations: actionAnnotations(),
 	}, func(
@@ -481,22 +485,23 @@ func newServer(
 			return nil, adb.ActionResult{}, err
 		}
 		result, err := automation.ExecuteAction(ctx, service.ActionRequest{
-			DisplayID:  input.DisplayID,
-			Device:     input.Device,
-			Action:     input.Action,
-			X:          input.X,
-			Y:          input.Y,
-			StartX:     input.StartX,
-			StartY:     input.StartY,
-			EndX:       input.EndX,
-			EndY:       input.EndY,
-			DurationMS: input.DurationMS,
-			Text:       input.Text,
-			Key:        input.Key,
-			Package:    input.Package,
-			Activity:   input.Activity,
-			Direction:  input.Direction,
-			Amount:     input.Amount,
+			DisplayID:        input.DisplayID,
+			Device:           input.Device,
+			Action:           input.Action,
+			X:                input.X,
+			Y:                input.Y,
+			StartX:           input.StartX,
+			StartY:           input.StartY,
+			EndX:             input.EndX,
+			EndY:             input.EndY,
+			DurationMS:       input.DurationMS,
+			Text:             input.Text,
+			Key:              input.Key,
+			Package:          input.Package,
+			Activity:         input.Activity,
+			Direction:        input.Direction,
+			Amount:           input.Amount,
+			ExpectGeneration: input.ExpectGeneration,
 		})
 		if input.DisplayID != nil {
 			err = displayToolError(err)

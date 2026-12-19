@@ -181,6 +181,13 @@ class AiAutomationAccessibilityService :
         }
     }
 
+    /** 在指定显示的焦点输入框光标处插入文本；披露与目标包未就绪时拒绝。 */
+    internal fun insertText(displayId: Int, text: String): AccessibilityResult<TextInsertion> =
+        when (val ready = backend.targetPackagesIfReady()) {
+            is AccessibilityResult.Failure -> ready
+            is AccessibilityResult.Success -> DisplayTextInserter(this).insert(displayId, text, ready.value)
+        }
+
     internal suspend fun captureScreenshot(
         expectedPackage: String,
     ): AccessibilityResult<AccessibilityScreenshot> =
@@ -280,6 +287,10 @@ object AccessibilityRuntime {
         expectedPackage: String? = null,
     ): AccessibilityResult<List<UiWindowSnapshot>> =
         service?.windowSnapshots(expectedPackage) ?: serviceDisabled()
+
+    /** 在指定显示的焦点输入框光标处插入文本，读不到原文时整框替换。 */
+    fun insertText(displayId: Int, text: String): AccessibilityResult<TextInsertion> =
+        service?.insertText(displayId, text) ?: serviceDisabled()
 
     suspend fun captureScreenshot(
         expectedPackage: String,

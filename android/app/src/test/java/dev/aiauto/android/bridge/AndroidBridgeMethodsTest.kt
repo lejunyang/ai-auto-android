@@ -6,6 +6,7 @@ package dev.aiauto.android.bridge
 
 import android.content.Context
 
+import dev.aiauto.android.accessibility.TextInsertion
 import dev.aiauto.android.accessibility.TransientMessage
 import dev.aiauto.android.accessibility.model.AccessibilityCommand
 import dev.aiauto.android.accessibility.model.AccessibilityResult
@@ -251,6 +252,103 @@ class AndroidBridgeMethodsTest {
         }
 
         assertEquals(BridgeErrorCode.SCRIPT_NOT_FOUND, error.code)
+    }
+
+    @Test
+    fun `text insert validates parameters and returns the insertion result`() {
+        val context = mockk<Context>()
+        every { context.applicationContext } returns context
+        val gateway = InsertingGateway()
+        val methods = AndroidBridgeMethods(
+            context = context,
+            recording = FakeRecordingGateway(),
+            accessibility = gateway,
+        )
+
+        val result = methods.handle(
+            "text.insert",
+            buildJsonObject {
+                put("displayId", 3)
+                put("text", "中文😀")
+            },
+        )
+
+        assertEquals(listOf(3 to "中文😀"), gateway.calls)
+        assertEquals(JsonPrimitive("insert"), result["mode"])
+        assertEquals(JsonPrimitive(4), result["cursor"])
+        assertEquals(JsonPrimitive("com.example.notes"), result["packageName"])
+        assertTrue(methods.capabilities().single { it.name == "text.insert" }.available)
+
+        val invalid = listOf(
+            buildJsonObject { put("displayId", "3"); put("text", "中") },
+            buildJsonObject { put("displayId", -1); put("text", "中") },
+            buildJsonObject { put("displayId", 3); put("text", "") },
+            buildJsonObject { put("displayId", 3); put("text", "中".repeat(3334)) },
+            buildJsonObject { put("displayId", 3) },
+            buildJsonObject { put("displayId", 3); put("text", "中"); put("extra", true) },
+        )
+        invalid.forEach { params ->
+            val error = assertThrows(BridgeException::class.java) {
+                methods.handle("text.insert", params)
+            }
+            assertEquals(params.toString(), BridgeErrorCode.INVALID_ARGUMENT, error.code)
+        }
+        assertEquals(1, gateway.calls.size)
+    }
+
+    @Test
+    fun `text insert is unavailable without accessibility`() {
+        val context = mockk<Context>()
+        every { context.applicationContext } returns context
+        val methods = AndroidBridgeMethods(
+            context = context,
+            recording = FakeRecordingGateway(),
+            accessibility = UnavailableGateway(),
+        )
+
+        val error = assertThrows(BridgeException::class.java) {
+            methods.handle(
+                "text.insert",
+                buildJsonObject {
+                    put("displayId", 3)
+                    put("text", "中")
+                },
+            )
+        }
+
+        assertEquals(BridgeErrorCode.CAPABILITY_UNAVAILABLE, error.code)
+        assertFalse(methods.capabilities().single { it.name == "text.insert" }.available)
+    }
+
+    private class InsertingGateway : AccessibilityBridgeGateway {
+        val calls = mutableListOf<Pair<Int, String>>()
+
+        override fun isAvailable(): Boolean = true
+
+        override fun snapshot(expectedPackage: String?): AccessibilityResult<UiNodeSnapshot> =
+            error("snapshot must not run")
+
+        override fun windows(expectedPackage: String?): AccessibilityResult<List<UiWindowSnapshot>> =
+            error("windows must not run")
+
+        override fun transientMessages(toastsOnly: Boolean): AccessibilityResult<List<TransientMessage>> =
+            error("transientMessages must not run")
+
+        override fun execute(command: AccessibilityCommand): AccessibilityResult<ActionExecution> =
+            error("execute must not run")
+
+        override fun insertText(displayId: Int, text: String): AccessibilityResult<TextInsertion> {
+            calls += displayId to text
+            return AccessibilityResult.Success(
+                TextInsertion(
+                    displayId = displayId,
+                    packageName = "com.example.notes",
+                    mode = "insert",
+                    cursor = text.length,
+                    selectionSet = true,
+                ),
+            )
+        }
     }
 
     private class UnavailableGateway : AccessibilityBridgeGateway {

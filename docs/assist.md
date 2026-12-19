@@ -5,7 +5,28 @@
 ```bash
 aactl assist --device SERIAL
 aactl assist --device SERIAL --view-only --codecs jpeg --until-stdin-closes
+aactl assist --device SERIAL --display 2   # 查看并操作 helper 拥有的虚拟屏 2
 ```
+
+`--display N`（N>0）查看 [displayd](virtual-display.md) 拥有的虚拟屏：先 `aactl display start` 和 `display create`。
+画面来源取决于 helper：声明 `h264Stream` 时 H.264 来自 displayd 的 `display.stream`（同一连接一直推流，没有
+180 秒分段，关键帧请求直接让编码器出 IDR，`--bit-rate` 须在 500k 到 20M 之间），JPEG 来自 `display.capture`；
+旧 helper 没有该能力时只提供 JPEG，显式 `--codecs h264` 报 INVALID_ARGUMENT，未指定时自动只用 JPEG。输入以 `input -d N`
+发往该屏。会话每 2 秒经 `display.list` 核对该屏仍归 helper 所有，屏被关闭时暂停画面和输入，不回退主屏。
+公告和 `ready` 的 `device.displayId` 标明来源，主屏为 0。
+
+helper 声明 `motionInjection` 时，虚拟屏的触摸改为跟手：按下、移动、抬起经 displayd 的 `input.motion` 实时转发，
+设备上能看到拖动过程；排队中尚未执行的移动只保留最新位置。持有者切换、`release`、观看者断开或换屏时补发取消，
+不留悬空手指；按下或移动失败时放弃这次手势的剩余事件并补发取消。抬起后的回执仍按 tap/longpress/swipe 分类，多带
+`live:true`。旧 helper 没有该能力时打印一行提示，退回“松手后用 `input -d N` 合成”。滚轮、按键和文字不变。
+`device.liveTouch` 标明当前是哪种方式；主屏和 `--view-only` 始终为 false。helper 另声明 `multiTouch` 时
+`device.multiTouch` 为 true，触屏浏览器上主手指按着时的第二根手指也实时转发，可以捏合缩放。
+
+虚拟屏上输入中文等非 ASCII 文字需要先 `aactl bridge open` 建立 App Bridge 会话，且 App 无障碍服务已开启、
+目标应用在白名单内。启动时 Bridge 声明 `text.insert` 则 `device.unicodeText` 为 true：非 ASCII 文字经
+Bridge 插入该屏焦点输入框的光标处（有选中则替换选中），ASCII 仍走 `input -d N`。回执多带 `mode`：`insert`
+表示光标处插入，`replace` 表示读不到原文（密码框、显示提示文字）而整框替换。不读写剪贴板。没有会话或能力时
+打印一行提示，非 ASCII 照旧回 `error`。
 
 本机使用时打开首行公告里的 `url`。宿主转发给浏览器时，从同一行取顶层 `websocket` 和 `token`，转发查看页及 WebSocket，并通过宿主自己的授权控制访问。查看页使用相对 WebSocket 地址，可部署到带路径前缀的 HTTPS 代理后。
 
@@ -16,7 +37,7 @@ aactl assist --device SERIAL --view-only --codecs jpeg --until-stdin-closes
 - 只监听回环地址，查看页和 WebSocket 都要求随机 token。把带 token 的 URL 当成会话凭据，避免写入日志或公开链接。
 - 输入由浏览器里的人发起，属于人工操作。此通道没有 MCP 入口，也不计作 Agent 动作。`--view-only` 禁止所有查看者发送可执行输入。
 - Android 的 `FLAG_SECURE` 窗口在画面里会是黑色。受保护内容仍由系统屏蔽。
-- 文字只支持直连 ADB 的 ASCII 白名单。触摸在抬起时合成一次动作，拖动不会实时跟手。云真机每条输入通常耗时约 0.3–1 秒，长按和滑动还要等待手势执行完成。
+- 文字只支持直连 ADB 的 ASCII 白名单；虚拟屏上的中文等非 ASCII 文字见上文 `unicodeText`。触摸在抬起时合成一次动作，拖动不会实时跟手。云真机每条输入通常耗时约 0.3–1 秒，长按和滑动还要等待手势执行完成。
 - 设备的 `screenrecord` 不可用时通过 PNG 截屏转 JPEG。网络 ADB 上 JPEG 常见约 2 帧/秒，帧率受 PNG 大小和链路影响，静止画面不重复发送。默认 `--fps 5`、`--quality 70`、`--max-size 1280`、`--bit-rate 4M`、`--max-viewers 8`。
 - 键盘中断、结束信号或 `--until-stdin-closes` 会触发清理。主机被强制终止或 ADB 断开时，可达性会限制设备端清理，录像本身设有 180 秒上限。
 
@@ -25,7 +46,7 @@ aactl assist --device SERIAL --view-only --codecs jpeg --until-stdin-closes
 ### 1. 启动约定
 
 ```
-aactl assist --device SERIAL [--listen 127.0.0.1:0] [--view-only] [--max-viewers N]
+aactl assist --device SERIAL [--display N] [--listen 127.0.0.1:0] [--view-only] [--max-viewers N]
              [--codecs h264,jpeg] [--max-size PX] [--bit-rate BPS] [--quality 1..100]
              [--fps N] [--until-stdin-closes]
 ```
@@ -34,7 +55,7 @@ aactl assist --device SERIAL [--listen 127.0.0.1:0] [--view-only] [--max-viewers
   不再打印任何东西，诊断走标准错误）：
 
   ```json
-  {"url":"http://127.0.0.1:41873/?token=TOKEN","websocket":"ws://127.0.0.1:41873/ws?token=TOKEN","token":"TOKEN","source":"android","view_only":false,"codecs":["h264","jpeg"],"device":{"serial":"SERIAL","model":"…","width":1812,"height":2176,"rotation":0}}
+  {"url":"http://127.0.0.1:41873/?token=TOKEN","websocket":"ws://127.0.0.1:41873/ws?token=TOKEN","token":"TOKEN","source":"android","view_only":false,"codecs":["h264","jpeg"],"device":{"serial":"SERIAL","model":"…","displayId":0,"liveTouch":false,"unicodeText":false,"multiTouch":false,"width":1812,"height":2176,"rotation":0}}
   ```
 
   `websocket` 和 `token` 必须在最外层（宿主只读这两个）。这一行**不是** aactl 平时的
@@ -73,7 +94,7 @@ new WebSocket(new URL(`ws?token=${encodeURIComponent(token)}`, location.href.rep
   {"type":"ready","source":"android","os":"android","view_only":false,
    "frames":{"header":"aad-frame/1","codec":"jpeg","codecs":["h264","jpeg"]},
    "mode":{"codec":"jpeg"},
-   "device":{"serial":"…","model":"…","width":1812,"height":2176,"rotation":0}}
+   "device":{"serial":"…","model":"…","displayId":0,"liveTouch":false,"unicodeText":false,"multiTouch":false,"width":1812,"height":2176,"rotation":0}}
   ```
   `frames.codecs` 是这次启动提供的编码；`mode.codec` 是没收到 hello 时用的（jpeg）。
   `device.width/height` 是设备当前方向下的**屏幕像素**（点击坐标用它换算）。
@@ -134,6 +155,9 @@ h264 关键帧的负载是 SPS + PPS + IDR（都带起始码），其它帧是�
   - 位移同上，按住 500 毫秒以上 → 长按，时长取实际按住的时间（上限 5000 毫秒）；
   - 其它 → 从按下点滑到抬起点，时长取实际时间，夹在 80..3000 毫秒。
   没有 `down` 的 `move` / `up` 忽略；`button` 等其它字段忽略。
+- `{"type":"touch","action":"down","x":0.6,"y":0.5}`、`"move"`、`"up"`：跟手模式下的第二根手指，只在
+  `device.multiTouch` 为 true 且主手指（`mouse`）按着时有效，用于捏合等双指手势。主手指先抬起时服务端先抬起第二根；
+  释放、换持有者或断开时整个手势一起取消。没有多指能力时回 `error`。
 - `{"type":"mouse","action":"wheel","x":0.5,"y":0.5,"dx":0,"dy":120}`：滚轮，换成一次
   以该点为起点的短滑动（`dy > 0` 是内容向下滚，手指向上滑）。连续滚轮合并，不要每个事件
   起一条 adb 命令。

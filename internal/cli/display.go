@@ -23,7 +23,7 @@ func parseDisplayOption(options map[string]string) (*int, error) {
 
 func (a *App) executeDisplay(ctx context.Context, automation service.Automation, args []string) (any, error) {
 	if len(args) == 0 {
-		return nil, usageError("Usage: aactl display start|status|stop|create|list|close --device SERIAL [options]; start [--virtual-camera], stop [--keep-camera-association]")
+		return nil, usageError("Usage: aactl display start|status|stop|create|list|close --device SERIAL [options]; start [--virtual-camera], create [--allow-when-locked], stop [--keep-camera-association]")
 	}
 	allowed := optionSet("device")
 	required := []string{"device"}
@@ -37,6 +37,7 @@ func (a *App) executeDisplay(ctx context.Context, automation service.Automation,
 	case "create":
 		allowed["focus"] = true
 		allowed["camera"] = true
+		allowed["allow-when-locked"] = true
 		for _, key := range []string{"width", "height", "dpi"} {
 			allowed[key] = true
 			required = append(required, key)
@@ -50,7 +51,8 @@ func (a *App) executeDisplay(ctx context.Context, automation service.Automation,
 	// 两个操作员布尔开关采用同一显式true规则，重复和非true值仍由解析器拒绝。
 	args = append([]string(nil), args...)
 	for i, value := range args {
-		if (value == "--virtual-camera" && args[0] == "start") || (value == "--keep-camera-association" && args[0] == "stop") {
+		if (value == "--virtual-camera" && args[0] == "start") || (value == "--keep-camera-association" && args[0] == "stop") ||
+			(value == "--allow-when-locked" && args[0] == "create") {
 			args[i] = value + "=true"
 		}
 	}
@@ -70,6 +72,12 @@ func (a *App) executeDisplay(ctx context.Context, automation service.Automation,
 			return nil, usageError("Use --keep-camera-association only on display stop to retain the operator camera association.")
 		}
 		r.KeepCameraAssociation = true
+	}
+	if value, exists := options["allow-when-locked"]; exists {
+		if value != "true" {
+			return nil, usageError("Use --allow-when-locked to explicitly keep the display usable while the phone is locked.")
+		}
+		r.AllowWhenLocked = true
 	}
 	if r.Command == "create" {
 		r.Camera = options["camera"]

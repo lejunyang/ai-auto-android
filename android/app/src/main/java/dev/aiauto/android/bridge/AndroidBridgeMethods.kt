@@ -9,6 +9,7 @@ import android.os.Build
 
 import dev.aiauto.android.BuildConfig
 import dev.aiauto.android.accessibility.AccessibilityRuntime
+import dev.aiauto.android.accessibility.TextInsertion
 import dev.aiauto.android.accessibility.TransientMessage
 import dev.aiauto.android.accessibility.model.AccessibilityCommand
 import dev.aiauto.android.accessibility.model.AccessibilityError
@@ -48,6 +49,13 @@ interface AccessibilityBridgeGateway {
     fun transientMessages(toastsOnly: Boolean): AccessibilityResult<List<TransientMessage>>
 
     fun execute(command: AccessibilityCommand): AccessibilityResult<ActionExecution>
+
+    /** 在指定显示的焦点输入框光标处插入文本；默认不支持，测试替身无需实现。 */
+    fun insertText(displayId: Int, text: String): AccessibilityResult<TextInsertion> =
+        AccessibilityResult.Failure(
+            code = AccessibilityErrorCode.ACTION_NOT_SUPPORTED,
+            message = "Text insertion is not supported by this gateway",
+        )
 }
 
 object RuntimeAccessibilityBridgeGateway : AccessibilityBridgeGateway {
@@ -69,6 +77,11 @@ object RuntimeAccessibilityBridgeGateway : AccessibilityBridgeGateway {
     override fun execute(
         command: AccessibilityCommand,
     ): AccessibilityResult<ActionExecution> = AccessibilityRuntime.execute(command)
+
+    override fun insertText(
+        displayId: Int,
+        text: String,
+    ): AccessibilityResult<TextInsertion> = AccessibilityRuntime.insertText(displayId, text)
 }
 
 interface RecordingBridgeGateway {
@@ -229,6 +242,14 @@ class AndroidBridgeMethods(
                     "Attested visual actions require an authorized debug disposable emulator."
                 },
             ),
+            // 按显示在焦点输入框光标处插入 Unicode 文本，虚拟屏没有输入法时也可用。
+            BridgeCapability(
+                name = "text.insert",
+                available = accessibilityAvailable,
+                permission = if (accessibilityAvailable) "granted" else "denied",
+                reason = accessibilityReason,
+                limits = mapOf("maxBytes" to MAX_INSERT_BYTES.toLong()),
+            ),
             BridgeCapability(
                 name = "recording.replay",
                 available = recordingAvailable,
@@ -245,6 +266,7 @@ class AndroidBridgeMethods(
         "ui.windows" -> windows(params)
         "ui.transientMessages" -> transientMessages(params)
         "action.execute" -> execute(params)
+        "text.insert" -> insertText(params)
         "visual.action.execute" -> attestedVisual.execute(params)
         "recording.replay" -> replay(params)
         "recording.list" -> recordingList(params)
@@ -432,6 +454,38 @@ class AndroidBridgeMethods(
         return when (val result = accessibility.execute(command)) {
             is AccessibilityResult.Failure -> throw result.error.toBridgeException()
             is AccessibilityResult.Success -> result.value.toJson()
+        }
+    }
+
+    /**
+     * 在 displayId 指定显示的焦点输入框光标处插入文本。
+     *
+     * 文本按 UTF-8 字节计数，与 Go 侧及 ui.setText 的上限口径一致；返回 mode 告诉调用方
+     * 是光标处插入（insert）还是因读不到原文而整框替换（replace）。
+     */
+    private fun insertText(params: JsonObject): JsonObject {
+        requireKeys(params, required = setOf("displayId", "text"), optional = emptySet())
+        requireAccessibility()
+        val displayId = (params["displayId"] as? JsonPrimitive)
+            ?.takeUnless(JsonPrimitive::isString)
+            ?.intOrNull
+            ?: throw invalidArgument("displayId must be an integer.")
+        if (displayId < 0) {
+            throw invalidArgument("displayId must not be negative.")
+        }
+        val text = params.requiredString("text")
+        if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > MAX_INSERT_BYTES) {
+            throw invalidArgument("text must contain between 1 and $MAX_INSERT_BYTES UTF-8 bytes.")
+        }
+        return when (val result = accessibility.insertText(displayId, text)) {
+            is AccessibilityResult.Failure -> throw result.error.toBridgeException()
+            is AccessibilityResult.Success -> buildJsonObject {
+                put("displayId", result.value.displayId)
+                put("packageName", result.value.packageName)
+                put("mode", result.value.mode)
+                put("cursor", result.value.cursor)
+                put("selectionSet", result.value.selectionSet)
+            }
         }
     }
 
@@ -732,6 +786,7 @@ private fun ActionExecution.toJson(): JsonObject = buildJsonObject {
 
     private companion object {
         const val DEFAULT_SNAPSHOT_DEPTH = 64
+        const val MAX_INSERT_BYTES = 10_000
         val PACKAGE_NAME = Regex("^[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+$")
         val UUID = Regex(
             "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-" +
