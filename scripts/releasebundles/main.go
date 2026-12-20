@@ -257,7 +257,7 @@ func run(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	appName := "ai-auto-android_" + c.Version + "_debug.apk"
+	appName := appAssetName(c.Version)
 	if err := os.WriteFile(filepath.Join(stage, appName), app, 0o644); err != nil {
 		return err
 	}
@@ -567,7 +567,13 @@ func writeBundle(name, base string, files []entry, epoch int64, isZip bool) (res
 }
 
 func (c config) build(ctx context.Context, dir string) (buildInputs, error) {
-	in := buildInputs{CLI: map[string]string{}, Helper: filepath.Join(c.Root, "android", "displayd", "build", "outputs", "apk", "debug", "displayd-debug.apk"), App: filepath.Join(c.Root, "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk")}
+	// helper 仍用 displayd debug 构建：它只作 app_process CLASSPATH、不安装，签名无用；
+	// displayd 大量反射隐藏 API，R8 裁剪收益小而破坏风险高，所以不改为 release。
+	// App 用 R8 裁剪并以发布者自己的密钥签名的 release 构建，签名输入缺失时先失败再构建。
+	in := buildInputs{CLI: map[string]string{}, Helper: filepath.Join(c.Root, "android", "displayd", "build", "outputs", "apk", "debug", "displayd-debug.apk"), App: filepath.Join(c.Root, "android", "app", "build", "outputs", "apk", "release", "app-release.apk")}
+	if err := checkReleaseSigning(os.Getenv); err != nil {
+		return in, err
+	}
 	for _, target := range targets {
 		parts := strings.Split(target, "/")
 		name := strings.ReplaceAll(target, "/", "-")
@@ -588,7 +594,7 @@ func (c config) build(ctx context.Context, dir string) (buildInputs, error) {
 		}
 		in.CLI[target] = output
 	}
-	args := []string{"-p", filepath.Join(c.Root, "android"), "--no-daemon", ":app:assembleDebug", ":displayd:assembleDebug"}
+	args := []string{"-p", filepath.Join(c.Root, "android"), "--no-daemon", ":app:assembleRelease", ":displayd:assembleDebug"}
 	if c.Bundles == "slim" {
 		args = append(args, "--offline")
 	}
@@ -607,9 +613,35 @@ func (c config) build(ctx context.Context, dir string) (buildInputs, error) {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return in, fmt.Errorf("构建 debug APK: %w", err)
+		return in, fmt.Errorf("构建 App release 与 helper APK: %w", err)
 	}
 	return in, nil
+}
+
+// releaseSigningEnv 是 android/app/build.gradle.kts 读取的发布签名环境变量。
+var releaseSigningEnv = []string{"AAA_RELEASE_KEYSTORE_FILE", "AAA_RELEASE_KEYSTORE_PASSWORD", "AAA_RELEASE_KEY_ALIAS", "AAA_RELEASE_KEY_PASSWORD"}
+
+// checkReleaseSigning 在构建前确认发布签名齐全；缺失时明确失败，不回退为调试签名或未签名包，
+// 因为换签名会让已安装用户无法覆盖升级。错误只列变量名，不输出任何口令。
+func checkReleaseSigning(getenv func(string) string) error {
+	missing := []string{}
+	for _, key := range releaseSigningEnv {
+		if strings.TrimSpace(getenv(key)) == "" {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("App release APK 需要发布签名，缺少环境变量 %s；生成与配置方法见 docs/release-signing.md", strings.Join(missing, ", "))
+	}
+	if info, err := os.Stat(getenv("AAA_RELEASE_KEYSTORE_FILE")); err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("AAA_RELEASE_KEYSTORE_FILE 指向的 keystore 不存在或不是普通文件")
+	}
+	return nil
+}
+
+// appAssetName 返回 Release 中独立 App APK 的资产名；正式签名包不再带 _debug 后缀。
+func appAssetName(version string) string {
+	return "ai-auto-android_" + version + ".apk"
 }
 
 func replaceEnv(current []string, values map[string]string) []string {
@@ -638,7 +670,7 @@ func bundleReadme(version, target, bundle, adbVersion, binary string) string {
 	return fmt.Sprintf(`AI Auto Android / aactl %s (%s)
 项目：https://github.com/lejunyang/ai-auto-android
 包类型：%s
-helper：同一源码提交的 displayd debug APK（协议 v2）；只作 app_process CLASSPATH，不安装到设备。
+helper：同一源码提交的 displayd APK（协议 v2）；只作 app_process CLASSPATH，不安装到设备，签名不影响该用途。
 
 解压即用的三步：
 1. 校验同一 Release 的 SHA256SUMS，将整个归档解压到独立目录，并在此目录打开终端。
@@ -646,7 +678,8 @@ helper：同一源码提交的 displayd debug APK（协议 v2）；只作 app_pr
 3. 运行 %s%s doctor --json，再运行 %s%s devices list --json；设备命令显式带 --device SERIAL。
    虚拟显示：%s%s display start --device SERIAL --json（自动读取同目录 aactl-displayd.apk）。
 
-Android App 单独下载：同一 Release 的 ai-auto-android_%s_debug.apk（调试签名，仅开发验证）。
+Android App 单独下载：同一 Release 的 ai-auto-android_%s.apk（R8 裁剪，发布者签名）。
+装过旧版调试签名 App 的设备需先卸载旧 App 再安装，卸载会清除 App 内的设置与配对数据。
 发布页：https://github.com/lejunyang/ai-auto-android/releases
 本包不再单独提供裸 CLI 发布资产；精简包已覆盖该用途。
 旧版升级：保留旧 CLI，先用旧 CLI 执行 display stop --device SERIAL --json 停止 v1 helper，

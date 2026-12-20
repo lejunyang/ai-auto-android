@@ -6,8 +6,8 @@
 ## 随包二进制供应链与许可
 
 默认完整包附带官方 Platform-Tools 的 **ADB 运行子集**，精简包不带 ADB；两者都有
-同次源码构建的 CLI 与 `aactl-displayd.apk`。App debug APK 独立发布，所有八归档和
-App APK 均列入 SHA256SUMS，不再额外发布裸 CLI。
+同次源码构建的 CLI 与 `aactl-displayd.apk`。App APK（R8 裁剪、发布者签名）独立发布，
+所有八归档和 App APK 均列入 SHA256SUMS，不再额外发布裸 CLI。
 
 Platform-Tools 固定在 [osdk.toml](../osdk.toml) 的 `37.0.3`，供应链记录见
 [固定清单](../scripts/platform-tools.lock.json)。清单于 2026-12-12 从 Google
@@ -188,18 +188,18 @@ android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 当前发布脚本可打包 macOS arm64/amd64、Windows amd64、Linux amd64 CLI、
-debug APK 和 `SHA256SUMS`：
+R8 裁剪并签名的 App release APK 和 `SHA256SUMS`；签名环境变量缺失时直接失败：
 
 ```bash
 make release VERSION=0.1.0
 ```
 
-输出目录默认为 `dist/`。Release workflow 可在 `v*` tag 或手动触发时验证
-校验和并发布 GitHub Release。
+输出目录默认为 `dist/`。Release workflow 可在 `v*` tag 或手动触发时从 GitHub Secrets
+读取发布签名、扫描零测试入口、确认证书不是调试证书、验证校验和并发布 GitHub Release。
+密钥生成、Secrets 配置和从调试签名版本升级的步骤见 [App 发布签名](release-signing.md)。
 
-这仍是工程测试制品流水线：APK 使用调试密钥，不能作为生产发布制品。当前
-`release` build type 没有发布签名配置，流水线也不产出发布签名 APK。不要因为
-文件进入 GitHub Release 就把 debug APK 描述为适合公开侧载或企业生产部署。
+`v0.0.1` 等早期 Release 的 App 仍是调试签名的 debug APK，只适合开发验证。发布签名由项目
+负责人自管，流水线只证明制品由该密钥签名，不等同于下文渠道要求的全部条件。
 
 ## 发布制品最低要求
 

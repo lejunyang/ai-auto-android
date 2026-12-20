@@ -112,6 +112,9 @@ func TestReleaseBundlesOfflineAndReproducible(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := inspectRelease(t, c.Output, 9)
+	if _, ok := first[appAssetName("test")]; !ok {
+		t.Fatalf("missing signed App asset %s", appAssetName("test"))
+	}
 	c.Output = filepath.Join(c.Root, "second")
 	c.Fetch = func(context.Context, string, string) error { t.Fatal("verified cache must avoid network"); return nil }
 	if err := run(context.Background(), c); err != nil {
@@ -371,4 +374,48 @@ func inspectRelease(t *testing.T, dir string, count int) map[string][]byte {
 		}
 	}
 	return result
+}
+
+// 测试用途：发布签名四项缺任一项或 keystore 不存在时必须在构建前失败，且错误不泄露口令。
+func TestReleaseSigningRequiredBeforeBuild(t *testing.T) {
+	keystore := filepath.Join(t.TempDir(), "release.jks")
+	if err := os.WriteFile(keystore, []byte("keystore fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	full := map[string]string{
+		"AAA_RELEASE_KEYSTORE_FILE":     keystore,
+		"AAA_RELEASE_KEYSTORE_PASSWORD": "store-secret",
+		"AAA_RELEASE_KEY_ALIAS":         "aaa",
+		"AAA_RELEASE_KEY_PASSWORD":      "key-secret",
+	}
+	lookup := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	if err := checkReleaseSigning(lookup(full)); err != nil {
+		t.Fatalf("complete signing rejected: %v", err)
+	}
+	for _, key := range releaseSigningEnv {
+		partial := map[string]string{}
+		for k, v := range full {
+			if k != key {
+				partial[k] = v
+			}
+		}
+		err := checkReleaseSigning(lookup(partial))
+		if err == nil || !strings.Contains(err.Error(), key) {
+			t.Fatalf("missing %s not reported: %v", key, err)
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Fatalf("error leaks password: %v", err)
+		}
+	}
+	missingFile := map[string]string{}
+	for k, v := range full {
+		missingFile[k] = v
+	}
+	missingFile["AAA_RELEASE_KEYSTORE_FILE"] = filepath.Join(t.TempDir(), "absent.jks")
+	if err := checkReleaseSigning(lookup(missingFile)); err == nil {
+		t.Fatal("absent keystore accepted")
+	}
+	if name := appAssetName("1.2.3"); name != "ai-auto-android_1.2.3.apk" || strings.Contains(name, "debug") {
+		t.Fatalf("unexpected App asset name %s", name)
+	}
 }

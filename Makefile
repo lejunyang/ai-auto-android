@@ -36,7 +36,7 @@ endif
 
 
 .PHONY: verify doctor fake-adb-smoke protocol-smoke protocol-test skills-sync skills-smoke skills-check comments
-.PHONY: go-fmt go-test go-vet go-cross-vet test build android-test android-lint android-build android-verify release release-test
+.PHONY: go-fmt go-test go-vet go-cross-vet test build android-test android-lint android-build android-verify android-release-check android-release-scan release release-test
 
 verify: fake-adb-smoke protocol-smoke skills-smoke comments
 	@./scripts/verify-toolchains.sh --metadata-only
@@ -113,6 +113,20 @@ android-build:
 android-verify:
 	@$(OSDK_EXEC_ANDROID) "$(ANDROID_GRADLEW_LAUNCHER)" -p android $(ANDROID_GRADLE_FLAGS) \
 		testDebugUnitTest assembleDebug lintDebug
+
+# R8 release 包检查：未配置发布签名时产出 app-release-unsigned.apk，只用于暴露缺失的保留规则、
+# 扫描零测试入口并对比体积；正式签名包由 make release 在签名环境变量齐全时产出。
+ANDROID_RELEASE_APK ?= $(CURDIR)/android/app/build/outputs/apk/release/app-release-unsigned.apk
+
+android-release-check:
+	@$(OSDK_EXEC_ANDROID) "$(ANDROID_GRADLEW_LAUNCHER)" -p android $(ANDROID_GRADLE_FLAGS) :app:assembleRelease
+	@$(MAKE) --no-print-directory android-release-scan ANDROID_RELEASE_APK="$(ANDROID_RELEASE_APK)"
+	@ls -l android/app/build/outputs/apk/debug/app-debug.apk "$(ANDROID_RELEASE_APK)" 2>/dev/null || ls -l "$(ANDROID_RELEASE_APK)"
+
+# 扫描指定 release APK 不含测试控制入口；ANDROID_RELEASE_APK 必须是绝对路径。
+android-release-scan:
+	@$(OSDK_EXEC_ANDROID) "$(ANDROID_GRADLEW_LAUNCHER)" -p android $(ANDROID_GRADLE_FLAGS) --no-configuration-cache \
+		:test-control-core:verifyReleaseApk "-PreleaseApk=$(ANDROID_RELEASE_APK)"
 
 release: verify
 	@VERSION="$(VERSION)" DIST_DIR="$(DIST_DIR)" BUNDLES="$(BUNDLES)" GO="$(GO)" ANDROID_GRADLEW="$(ANDROID_GRADLEW_LAUNCHER)" \

@@ -200,3 +200,8 @@ jobs:
 
       - name: Test, assemble, and lint debug build
         run: make android-verify
+
+      # PR 上没有发布签名 Secrets，这里构建未签名的 R8 release 包：尽早暴露缺失的保留规则，
+      # 并复用零测试入口扫描；同时打印 debug 与 release 体积，便于对比裁剪效果。
+      - name: Assemble minified release build and scan it
+        run: make android-release-check

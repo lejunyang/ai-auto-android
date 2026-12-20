@@ -1,4 +1,4 @@
-# 配置用途：构建并发布四平台完整/精简归档、同版 helper 与独立 App APK，统一核对 SHA-256。
+# 配置用途：构建并发布四平台完整/精简归档、同版 helper 与独立的正式签名 App APK，统一核对 SHA-256。
 name: Release
 
 on:
@@ -92,6 +92,34 @@ jobs:
       - name: Run Android tests and lint
         run: make android-test android-lint
 
+      # App 发布签名来自仓库 Secrets，解码到 runner 临时目录且不进入制品；四项缺任一项即失败，
+      # 绝不回退成调试签名，否则用户无法覆盖安装上一版。配置方法见 docs/release-signing.md。
+      - name: Prepare App release signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=()
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            printf '::error::缺少 App 发布签名 Secrets：%s。见 docs/release-signing.md\n' "${missing[*]}"
+            exit 1
+          fi
+          keystore="$RUNNER_TEMP/aaa-release.jks"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          {
+            printf 'AAA_RELEASE_KEYSTORE_FILE=%s\n' "$keystore"
+            printf 'AAA_RELEASE_KEYSTORE_PASSWORD=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
+            printf 'AAA_RELEASE_KEY_ALIAS=%s\n' "$ANDROID_KEY_ALIAS"
+            printf 'AAA_RELEASE_KEY_PASSWORD=%s\n' "$ANDROID_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
       # scripts/release.sh 通过 ANDROID_GRADLEW 构建 APK，需要 osdk exec 注入的
       # ANDROID_HOME / ANDROID_SDK_ROOT 等 SDK 环境变量；缺了它 Gradle 会报
       # 「SDK location not found」。
@@ -105,6 +133,32 @@ jobs:
 
       - name: Verify release checksums
         run: cd dist && sha256sum -c SHA256SUMS
+
+      # 发布前再扫一次实际上传的 App APK：零测试控制入口，且签名证书不是调试证书。
+      # 证书 SHA-256 摘要是公开信息，打印出来便于用户核对后续版本是否同一签名。
+      - name: Verify App release APK
+        shell: bash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          apk="$PWD/dist/ai-auto-android_${VERSION}.apk"
+          make android-release-scan ANDROID_RELEASE_APK="$apk"
+          osdk exec -t java -t android-platforms -t android-build-tools -t android-platform-tools -- bash -c '
+            set -euo pipefail
+            sdk=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
+            apksigner=$(find "$sdk/build-tools" -name apksigner -type f | sort | tail -n 1)
+            certs=$("$apksigner" verify --print-certs "$1")
+            printf "%s\n" "$certs" | grep -E "Signer #1 certificate (DN|SHA-256 digest)"
+            if printf "%s\n" "$certs" | grep -q "CN=Android Debug"; then
+              echo "::error::App APK 使用的是调试证书" >&2
+              exit 1
+            fi
+          ' verify "$apk"
+          ls -l "$apk"
+
+      - name: Remove signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/aaa-release.jks"
 
       - name: Upload release bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -138,7 +192,8 @@ jobs:
           else
             printf '%s\n' \
               '默认推荐完整包：含官方 ADB、同版 aactl-displayd.apk 和官方 NOTICE.txt。' \
-              '精简包（_slim）含 CLI/helper，需自备官方 Platform-Tools。App debug APK 单独下载。' \
+              '精简包（_slim）含 CLI/helper，需自备官方 Platform-Tools。App APK（R8 裁剪、正式签名）单独下载。' \
+              '从旧版调试签名 App 升级：先卸载旧 App 再安装，卸载会清除 App 内设置与配对数据。' \
               '发布资产改为八个归档和独立 App APK，不再单独发布裸 CLI；请核对 SHA256SUMS。' \
               '升级 v1 helper 前，必须先用旧 CLI 执行 display stop，再整体替换 CLI/helper。' \
               '官方二进制再分发的许可风险由发布者自行评估，详见 docs/security-distribution.md。' \
