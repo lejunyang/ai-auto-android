@@ -146,11 +146,14 @@ func (s *Service) observeDisplay(ctx context.Context, r ObserveRequest) (Observe
 	if *r.DisplayID < 0 || *r.DisplayID > 2147483647 {
 		return ObserveResult{}, apperr.New(apperr.CodeDisplayNotFound, "Expected non-negative display ID.", false, nil)
 	}
+	if r.Kind == ObserveSemantic {
+		return s.observeDisplaySemantic(ctx, r)
+	}
 	if r.TargetPackage != "" || r.MaxDepth != 0 {
 		return ObserveResult{}, invalid("Virtual display observation does not accept semantic options.")
 	}
 	if r.Kind != ObserveScreenshot && r.Kind != ObserveHierarchy {
-		return ObserveResult{}, invalid("Virtual displays support screenshot and hierarchy observations only.")
+		return ObserveResult{}, invalid("Virtual displays support screenshot, hierarchy and semantic observations only.")
 	}
 	if r.Kind == ObserveScreenshot && *r.DisplayID > 0 {
 		if s.displays == nil {

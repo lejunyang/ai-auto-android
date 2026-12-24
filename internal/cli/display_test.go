@@ -439,3 +439,19 @@ func TestAllowWhenLockedCLIContract(t *testing.T) {
 		}
 	}
 }
+
+// 虚拟屏语义观察：--display 与 --max-depth 原样进入服务层，不带 --display 时读主屏。
+func TestObserveSemanticPassesDisplayAndDepth(t *testing.T) {
+	fake := &displayCapturingAutomation{}
+	app, stdout := testApp(&commandExecutor{}, "")
+	app.Automation = fake
+	if app.Run(context.Background(), []string{"observe", "semantic", "--device", "SERIAL", "--display", "7", "--max-depth", "12", "--json"}) != 0 {
+		t.Fatal(stdout.String())
+	}
+	if fake.observed.Kind != service.ObserveSemantic || fake.observed.DisplayID == nil || *fake.observed.DisplayID != 7 || fake.observed.MaxDepth != 12 {
+		t.Fatalf("observed = %+v", fake.observed)
+	}
+	if app.Run(context.Background(), []string{"observe", "semantic", "--device", "SERIAL", "--json"}) != 0 || fake.observed.DisplayID != nil {
+		t.Fatalf("primary observed = %+v", fake.observed)
+	}
+}

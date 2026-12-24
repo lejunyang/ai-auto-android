@@ -341,6 +341,11 @@ func (a *App) directAutomation(client *adb.Client) service.Automation {
 	if a.Automation != nil {
 		return a.Automation
 	}
+	// 带上 Bridge 让虚拟屏语义观察与 s1- 代号核对可用；只有这两类请求会调用它，
+	// 会话存储不可用时退回无 Bridge，其余直连命令不受影响。
+	if bridgeService, err := a.bridgeService(client); err == nil {
+		return service.NewWithDisplays(client, vdisplay.New(client), bridgeService)
+	}
 	return service.NewWithDisplays(client, vdisplay.New(client))
 }
 

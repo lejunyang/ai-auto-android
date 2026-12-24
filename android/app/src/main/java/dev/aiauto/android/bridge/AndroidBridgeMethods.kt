@@ -50,6 +50,13 @@ interface AccessibilityBridgeGateway {
 
     fun execute(command: AccessibilityCommand): AccessibilityResult<ActionExecution>
 
+    /** 指定显示上白名单窗口的快照；默认不支持，测试替身无需实现。 */
+    fun displayWindows(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> =
+        AccessibilityResult.Failure(
+            code = AccessibilityErrorCode.ACTION_NOT_SUPPORTED,
+            message = "Display snapshots are not supported by this gateway",
+        )
+
     /** 在指定显示的焦点输入框光标处插入文本；默认不支持，测试替身无需实现。 */
     fun insertText(displayId: Int, text: String): AccessibilityResult<TextInsertion> =
         AccessibilityResult.Failure(
@@ -82,6 +89,9 @@ object RuntimeAccessibilityBridgeGateway : AccessibilityBridgeGateway {
         displayId: Int,
         text: String,
     ): AccessibilityResult<TextInsertion> = AccessibilityRuntime.insertText(displayId, text)
+
+    override fun displayWindows(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> =
+        AccessibilityRuntime.displayWindowSnapshots(displayId)
 }
 
 interface RecordingBridgeGateway {
@@ -154,6 +164,13 @@ class AndroidBridgeMethods(
             // 因此可用性判据完全一致。它存在的意义是让调用方在不拉取整棵节点树的前提下
             // 就能确认"当前在哪个界面"——自愈判断只需要这一个事实，
             // 而完整快照在深层界面上可能有数千节点。
+            // ui.snapshot 带 displayId 时按显示读取窗口；单独声明，旧 App 没有它时调用方不发该参数。
+            BridgeCapability(
+                name = "ui.snapshot.displayId",
+                available = accessibilityAvailable,
+                permission = if (accessibilityAvailable) "granted" else "denied",
+                reason = accessibilityReason,
+            ),
             BridgeCapability(
                 name = "ui.foreground",
                 available = accessibilityAvailable,
@@ -381,9 +398,12 @@ class AndroidBridgeMethods(
         requireKeys(
             params,
             required = emptySet(),
-            optional = setOf("targetPackage", "maxDepth"),
+            optional = setOf("targetPackage", "maxDepth", "displayId"),
         )
         requireAccessibility()
+        if (params.containsKey("displayId")) {
+            return displaySnapshot(params)
+        }
         val targetPackage = params.optionalString("targetPackage")
         if (
             targetPackage != null &&
@@ -399,6 +419,41 @@ class AndroidBridgeMethods(
             is AccessibilityResult.Failure -> throw result.error.toBridgeException()
             is AccessibilityResult.Success -> buildJsonObject {
                 put("root", result.value.toJson(depth = 1, maxDepth = maxDepth))
+                put("maxDepth", maxDepth)
+            }
+        }
+    }
+
+    /**
+     * 按显示读取窗口快照，供虚拟屏语义观察使用。
+     *
+     * 与主屏快照分开：主屏只回单根以保持旧调用方行为，按显示读取时一块屏常有多个窗口
+     * （应用、对话框），只回一个根会丢掉上层窗口。targetPackage 不与 displayId 同用，
+     * 白名单由 App 设置决定，调用方按 packageName 自行挑选窗口。
+     */
+    private fun displaySnapshot(params: JsonObject): JsonObject {
+        if (params.containsKey("targetPackage")) {
+            throw invalidArgument("targetPackage cannot be combined with displayId.")
+        }
+        val displayId = (params["displayId"] as? JsonPrimitive)
+            ?.takeUnless(JsonPrimitive::isString)
+            ?.intOrNull
+            ?.takeIf { it >= 0 }
+            ?: throw invalidArgument("displayId must be a non-negative integer.")
+        val maxDepth = params["maxDepth"]?.jsonPrimitive?.intOrNull ?: DEFAULT_SNAPSHOT_DEPTH
+        if (maxDepth !in 1..100) {
+            throw invalidArgument("maxDepth must be between 1 and 100.")
+        }
+        return when (val result = accessibility.displayWindows(displayId)) {
+            is AccessibilityResult.Failure -> throw result.error.toBridgeException()
+            is AccessibilityResult.Success -> buildJsonObject {
+                put("displayId", displayId)
+                put(
+                    "windows",
+                    buildJsonArray {
+                        result.value.forEach { window -> add(window.toJson(maxDepth)) }
+                    },
+                )
                 put("maxDepth", maxDepth)
             }
         }
@@ -701,6 +756,7 @@ private fun ActionExecution.toJson(): JsonObject = buildJsonObject {
             AccessibilityErrorCode.PACKAGE_NOT_ALLOWED,
             AccessibilityErrorCode.SCREENSHOT_NOT_AUTHORIZED,
             AccessibilityErrorCode.SCREENSHOT_SENSITIVE_CONTENT,
+            AccessibilityErrorCode.DEVICE_LOCKED,
             -> BridgeErrorCode.PERMISSION_DENIED
 
             AccessibilityErrorCode.SELECTOR_NOT_FOUND -> BridgeErrorCode.SELECTOR_NOT_FOUND

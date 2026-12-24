@@ -27,7 +27,7 @@ func (a *App) executeObserve(
 ) (any, error) {
 	if len(args) == 0 {
 		return nil, usageError(
-			"Usage: aactl observe screenshot|hierarchy|foreground|apps|recording|" +
+			"Usage: aactl observe screenshot|hierarchy|semantic|foreground|apps|recording|" +
 				"screen-state|input-methods [options]")
 	}
 	// 新增的三个观察子命令先行处理；未命中时落回下面的既有分支。
@@ -94,9 +94,34 @@ func (a *App) executeObserve(
 			"sha256":     hierarchy.SHA256,
 			"generation": hierarchy.Generation,
 		}, nil
+	case "semantic":
+		// 虚拟屏语义快照经 App Bridge 按显示读取；不带 --display 时读主屏，与 bridge snapshot 同源。
+		options, err := parseNamedOptions(args[1:], optionSpec{
+			allowed:  optionSet("device", "display", "max-depth"),
+			required: []string{"device"},
+		})
+		if err != nil {
+			return nil, err
+		}
+		displayID, err := parseDisplayOption(options)
+		if err != nil {
+			return nil, err
+		}
+		maxDepth := 0
+		if options["max-depth"] != "" {
+			if maxDepth, err = parseIntegerOption(options, "max-depth"); err != nil {
+				return nil, err
+			}
+		}
+		return automation.Observe(ctx, service.ObserveRequest{
+			DisplayID: displayID,
+			Device:    options["device"],
+			Kind:      service.ObserveSemantic,
+			MaxDepth:  maxDepth,
+		})
 	default:
 		return nil, usageError(
-			"Unknown observe command. Supported commands: screenshot, hierarchy, " +
+			"Unknown observe command. Supported commands: screenshot, hierarchy, semantic, " +
 				"foreground, apps, recording, screen-state, input-methods.")
 	}
 }

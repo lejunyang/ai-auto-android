@@ -107,17 +107,19 @@ type observeInput struct {
 }
 
 type observeOutput struct {
-	DisplayID  *int                        `json:"displayId,omitempty"`
-	Device     string                      `json:"device"`
-	Kind       string                      `json:"kind"`
-	Format     string                      `json:"format"`
-	SizeBytes  int                         `json:"sizeBytes,omitempty"`
-	SHA256     string                      `json:"sha256,omitempty"`
-	XML        string                      `json:"xml,omitempty"`
-	Generation string                      `json:"generation,omitempty"`
-	Snapshot   *service.SemanticSnapshot   `json:"snapshot,omitempty"`
-	Recordings *[]service.RecordingSummary `json:"recordings,omitempty"`
-	Count      *int                        `json:"count,omitempty"`
+	DisplayID  *int                      `json:"displayId,omitempty"`
+	Device     string                    `json:"device"`
+	Kind       string                    `json:"kind"`
+	Format     string                    `json:"format"`
+	SizeBytes  int                       `json:"sizeBytes,omitempty"`
+	SHA256     string                    `json:"sha256,omitempty"`
+	XML        string                    `json:"xml,omitempty"`
+	Generation string                    `json:"generation,omitempty"`
+	Snapshot   *service.SemanticSnapshot `json:"snapshot,omitempty"`
+	// DisplaySnapshot 是带 displayId 的语义观察结果，按窗口给出节点树。
+	DisplaySnapshot *service.DisplaySemanticSnapshot `json:"displaySnapshot,omitempty"`
+	Recordings      *[]service.RecordingSummary      `json:"recordings,omitempty"`
+	Count           *int                             `json:"count,omitempty"`
 	// Foreground 与 Apps 只在对应 kind 下出现，用指针以便省略而非返回空值，
 	// 避免调用方把"字段存在但为空"误读成"查到了但结果为空"。
 	Foreground      *foregroundPayload  `json:"foreground,omitempty"`
@@ -341,7 +343,7 @@ func newServer(
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:         ToolObserve,
-		Description:  "Observe one explicitly selected Android device using a PNG screenshot, UIAutomator hierarchy, or an established App bridge semantic snapshot. Only screenshot/hierarchy accept displayId (0 explicitly selects primary); positive IDs require an operator-started helper, and failures never fall back to primary.",
+		Description:  "Observe one explicitly selected Android device using a PNG screenshot, UIAutomator hierarchy, or an established App bridge semantic snapshot. screenshot, hierarchy and semantic accept displayId (0 explicitly selects primary); positive IDs require an operator-started helper, and failures never fall back to primary. Semantic with displayId reads that display's allowlisted windows through the App bridge (no targetPackage) and returns an s1- generation.",
 		InputSchema:  observeSchema(),
 		OutputSchema: observeOutputSchema(),
 		Annotations:  readOnlyAnnotations(),
@@ -350,8 +352,8 @@ func newServer(
 		_ *mcp.CallToolRequest,
 		input observeInput,
 	) (*mcp.CallToolResult, observeOutput, error) {
-		if input.DisplayID != nil && input.Kind != service.ObserveScreenshot && input.Kind != service.ObserveHierarchy {
-			return nil, observeOutput{}, modelToolError{Code: "INVALID_ARGUMENT", Message: "displayId is only supported for screenshot and hierarchy.", Retryable: false}
+		if input.DisplayID != nil && input.Kind != service.ObserveScreenshot && input.Kind != service.ObserveHierarchy && input.Kind != service.ObserveSemantic {
+			return nil, observeOutput{}, modelToolError{Code: "INVALID_ARGUMENT", Message: "displayId is only supported for screenshot, hierarchy and semantic.", Retryable: false}
 		}
 		if input.Kind == observeKindRecordings {
 			result, err := automation.ListRecordings(ctx, input.Device)
@@ -451,15 +453,16 @@ func newServer(
 			return nil, observeOutput{}, err
 		}
 		output := observeOutput{
-			DisplayID:  input.DisplayID,
-			Device:     result.Device,
-			Kind:       result.Kind,
-			Format:     result.Format,
-			SizeBytes:  result.SizeBytes,
-			SHA256:     result.SHA256,
-			XML:        result.XML,
-			Generation: result.Generation,
-			Snapshot:   result.Snapshot,
+			DisplayID:       input.DisplayID,
+			Device:          result.Device,
+			Kind:            result.Kind,
+			Format:          result.Format,
+			SizeBytes:       result.SizeBytes,
+			SHA256:          result.SHA256,
+			XML:             result.XML,
+			Generation:      result.Generation,
+			Snapshot:        result.Snapshot,
+			DisplaySnapshot: result.DisplaySnapshot,
 		}
 		if result.Kind != service.ObserveScreenshot {
 			return nil, output, nil
@@ -473,7 +476,7 @@ func newServer(
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        ToolActionExecute,
-		Description: "Execute one low-risk typed ADB action on an explicitly selected Android device. The server enforces a model-action allowlist and rejects destructive or high-risk actions. displayId supports tap, swipe, longClick, pressKey, ASCII setText and launch only; scroll uses primary screen dimensions and rejects displayId. Pass expectGeneration from android_observe hierarchy to refuse the action with OBSERVATION_STALE if the screen changed since then.",
+		Description: "Execute one low-risk typed ADB action on an explicitly selected Android device. The server enforces a model-action allowlist and rejects destructive or high-risk actions. displayId supports tap, swipe, longClick, pressKey, ASCII setText and launch only; scroll uses primary screen dimensions and rejects displayId. Pass expectGeneration from android_observe hierarchy (h1-) or display semantic (s1-, requires the same displayId) to refuse the action with OBSERVATION_STALE if the screen changed since then.",
 		InputSchema: actionSchema(),
 		Annotations: actionAnnotations(),
 	}, func(

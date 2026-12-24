@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import dev.aiauto.android.accessibility.model.AccessibilityErrorCode
 import dev.aiauto.android.accessibility.model.AccessibilityResult
 import dev.aiauto.android.accessibility.snapshot.recycleSafely
+import dev.aiauto.android.accessibility.snapshot.windowsOnDisplay
 
 /** 文本插入结果：mode 说明是光标处插入还是因读不到原文而整框替换。 */
 data class TextInsertion(
@@ -34,7 +35,7 @@ internal class DisplayTextInserter(private val service: AccessibilityService) {
         text: String,
         allowedPackages: Set<String>,
     ): AccessibilityResult<TextInsertion> {
-        val windows = service.windowsOnAllDisplays.get(displayId)
+        val windows = service.windowsOnDisplay(displayId)
         if (windows.isNullOrEmpty()) {
             return failure(
                 AccessibilityErrorCode.WINDOW_UNAVAILABLE,

@@ -517,6 +517,8 @@ enum class AccessibilityErrorCode {
     TARGET_PACKAGES_NOT_CONFIGURED,
     PACKAGE_NOT_ALLOWED,
     WINDOW_UNAVAILABLE,
+    /** 凭据锁定期间拒绝读取虚拟屏，可在用户解锁后重试。 */
+    DEVICE_LOCKED,
     SNAPSHOT_FAILED,
     SCREENSHOT_NOT_SUPPORTED,
     SCREENSHOT_NOT_AUTHORIZED,

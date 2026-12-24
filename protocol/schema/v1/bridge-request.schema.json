@@ -207,7 +207,15 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 100
+                },
+                "displayId": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 2147483647
                 }
+              },
+              "not": {
+                "required": ["targetPackage", "displayId"]
               },
               "additionalProperties": false
             }
