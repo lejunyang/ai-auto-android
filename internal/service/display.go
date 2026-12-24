@@ -19,8 +19,18 @@ type DisplayRequest struct {
 	VirtualCamera                  bool
 	KeepCameraAssociation          bool
 	// AllowWhenLocked 只由操作员 CLI 设置：创建锁屏时仍可操作的虚拟屏。MCP 从不设置它。
-	AllowWhenLocked               bool
+	AllowWhenLocked bool
+	// VirtualAudio 只由操作员 CLI 设置：把屏建在虚拟设备上，供虚拟设备音频转发。MCP 从不设置它。
+	VirtualAudio bool
+	// Seconds 只用于 audio-probe，每条路线采集的秒数。
+	Seconds                       int
 	Width, Height, DPI, DisplayID int
+}
+
+// AudioDisplayBackend 是声音转发的管理入口（声音屏创建与探针），只供操作员 CLI；声音流本身由 assist 直接打开。
+type AudioDisplayBackend interface {
+	CreateVirtualAudio(context.Context, string, int, int, int, string, bool) (vdisplay.Screen, error)
+	AudioProbe(context.Context, string, int, int) (vdisplay.AudioProbeResult, error)
 }
 
 // CameraDisplayBackend 把操作员启动/图片路径与可由模型请求的摄像头屏创建区分开。
@@ -106,6 +116,16 @@ func (s *Service) ManageDisplay(ctx context.Context, r DisplayRequest) (any, err
 		if err != nil {
 			return nil, err
 		}
+		if r.VirtualAudio {
+			if r.Camera != "" {
+				return nil, invalid("virtual-audio cannot be combined with camera")
+			}
+			audio, ok := s.displays.(AudioDisplayBackend)
+			if !ok {
+				return nil, apperr.New(apperr.CodeUnsupportedAPI, "This build cannot create virtual-device audio displays.", false, nil)
+			}
+			return audio.CreateVirtualAudio(ctx, r.Device, r.Width, r.Height, r.DPI, focus, r.AllowWhenLocked)
+		}
 		if r.AllowWhenLocked {
 			if r.Camera != "" {
 				return nil, invalid("allow-when-locked cannot be combined with camera")
@@ -133,6 +153,12 @@ func (s *Service) ManageDisplay(ctx context.Context, r DisplayRequest) (any, err
 			return nil, apperr.New(apperr.CodeVirtualCameraNotEnabled, "Operator must rebuild and restart helper with --virtual-camera", false, nil)
 		}
 		return camera.SetCameraImage(ctx, r.Device, r.DisplayID, r.Image)
+	case "audio-probe":
+		audio, ok := s.displays.(AudioDisplayBackend)
+		if !ok {
+			return nil, apperr.New(apperr.CodeUnsupportedAPI, "This build cannot probe display audio.", false, nil)
+		}
+		return audio.AudioProbe(ctx, r.Device, r.DisplayID, r.Seconds)
 	case "list":
 		return s.displays.List(ctx, r.Device)
 	case "close":

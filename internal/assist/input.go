@@ -40,6 +40,8 @@ type viewerMessage struct {
 	DX, DY float64
 	Key    string
 	Text   *string
+	// On 只用于 audio 消息：查看者打开或关掉声音。
+	On *bool
 }
 
 type action struct {
@@ -106,6 +108,8 @@ func (h *hub) receive(v *viewer, opcode byte, data []byte, now time.Time) {
 		}
 	case "release":
 		h.clearInputs(v)
+	case "audio":
+		h.setAudio(v, msg.On)
 	case "mouse", "tap", "key", "text", "touch":
 		h.receiveInput(v, msg, now)
 	default:

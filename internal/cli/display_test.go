@@ -455,3 +455,32 @@ func TestObserveSemanticPassesDisplayAndDepth(t *testing.T) {
 		t.Fatalf("primary observed = %+v", fake.observed)
 	}
 }
+
+// 声音屏与探针：开关必须显式给出，探针只接受正整数屏与 1..3 秒，默认 3 秒。
+func TestDisplayAudioOptions(t *testing.T) {
+	fake := &displayCapturingAutomation{}
+	app, stdout := testApp(&commandExecutor{}, "")
+	app.Automation = fake
+	if app.Run(context.Background(), []string{"display", "create", "--device", "SERIAL", "--width", "720", "--height", "1280", "--dpi", "240", "--virtual-audio", "--json"}) != 0 {
+		t.Fatal(stdout.String())
+	}
+	if app.Run(context.Background(), []string{"display", "audio-probe", "--device", "SERIAL", "--display", "7", "--json"}) != 0 {
+		t.Fatal(stdout.String())
+	}
+	if len(fake.managed) != 2 || !fake.managed[0].VirtualAudio || fake.managed[1].DisplayID != 7 || fake.managed[1].Seconds != 3 {
+		t.Fatalf("managed = %+v", fake.managed)
+	}
+	for _, args := range [][]string{
+		{"display", "audio-probe", "--device", "SERIAL", "--display", "0", "--json"},
+		{"display", "audio-probe", "--device", "SERIAL", "--display", "7", "--seconds", "4", "--json"},
+		{"display", "audio-probe", "--device", "SERIAL", "--json"},
+		{"display", "create", "--device", "SERIAL", "--width", "720", "--height", "1280", "--dpi", "240", "--virtual-audio=false", "--json"},
+	} {
+		if app.Run(context.Background(), args) == 0 {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	if len(fake.managed) != 2 {
+		t.Fatalf("rejected input reached service: %+v", fake.managed)
+	}
+}

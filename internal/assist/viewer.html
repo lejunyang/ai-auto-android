@@ -46,6 +46,8 @@ svg{display:block}
 #top.alert #extra{color:inherit;opacity:.75}
 #take{flex:none;border:0;border-radius:6px;padding:3px 10px;background:var(--accent);color:var(--accent-fg);font-weight:500;white-space:nowrap}
 #take:hover{filter:brightness(1.08)}#take:active{filter:brightness(.92)}
+#sound{flex:none;border:1px solid var(--line);border-radius:6px;padding:2px 9px;background:transparent;color:inherit;white-space:nowrap}
+#sound[aria-pressed=true]{background:var(--press)}#sound:disabled{opacity:.5}
 .spacer{flex:1}
 #readout{flex:none;border:0;background:transparent;border-radius:6px;padding:3px 6px;margin-right:-6px;
   font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:pre;color:var(--muted)}
@@ -136,6 +138,7 @@ main{flex:1;min-height:0;position:relative;display:flex;align-items:center;justi
 <header id="top" class="bar"><div class="inner">
   <span id="dot"></span><span id="status" role="status"></span><span id="extra"></span>
   <button id="take" type="button" hidden></button>
+  <button id="sound" type="button" aria-pressed="false" hidden></button>
   <span class="spacer"></span>
   <button id="readout" type="button" hidden><span id="ro-px"></span><span id="ro-ratio"></span></button>
 </div></header>
@@ -191,6 +194,9 @@ const TEXT={
     badChars:s=>`Cannot be typed over ADB: ${s}`,badTap:(w,h)=>`Enter two whole numbers, x 0–${w-1} and y 0–${h-1}.`,
     typed:'Text typed',failed:m=>`Not done: ${m}`,heldByOther:'Someone else has control. Take over first.',
     noVideo:'Video decoding is unavailable here; switched to still pictures.',longpress:'long press',
+    soundOff:'Sound off',soundOn:'Sound on',soundTitle:'Play the sound of this virtual display in this browser',
+    soundUnsupported:'This browser cannot decode the sound (needs WebCodecs over HTTPS or localhost).',
+    soundStopped:r=>`Sound stopped (${r}); retrying while sound is on.`,soundUnavailable:m=>`Sound unavailable: ${m}`,
     keyNames:{Back:'Back',Home:'Home',AppSwitch:'Recents',Power:'Power',VolumeUp:'Volume up',VolumeDown:'Volume down',
       Enter:'Enter',Backspace:'Backspace',Delete:'Delete',Tab:'Tab',ArrowUp:'Up',ArrowDown:'Down',ArrowLeft:'Left',ArrowRight:'Right'}},
   zh:{connecting:'正在连接设备…',waiting:'正在等待画面…',
@@ -206,6 +212,9 @@ const TEXT={
     badChars:s=>`直连 ADB 输不了这些字符：${s}`,badTap:(w,h)=>`请输入两个整数，x 在 0–${w-1}，y 在 0–${h-1}。`,
     typed:'已输入文字',failed:m=>`没有执行：${m}`,heldByOther:'别人正在操作，点“接管”后再操作。',
     noVideo:'这里解不了视频，已改用图片模式。',longpress:'长按',
+    soundOff:'声音关',soundOn:'声音开',soundTitle:'在这个浏览器里播放虚拟屏的声音',
+    soundUnsupported:'这个浏览器解不了声音（需要在 HTTPS 或 localhost 下支持 WebCodecs）。',
+    soundStopped:r=>`声音已停止（${r}），声音开着时会自动重试。`,soundUnavailable:m=>`声音不可用：${m}`,
     keyNames:{Back:'返回',Home:'主页',AppSwitch:'最近任务',Power:'电源',VolumeUp:'音量加',VolumeDown:'音量减',
       Enter:'回车',Backspace:'退格',Delete:'删除',Tab:'Tab',ArrowUp:'上',ArrowDown:'下',ArrowLeft:'左',ArrowRight:'右'}}};
 const params=new URLSearchParams(location.search);
@@ -214,7 +223,7 @@ const t=TEXT[zh?'zh':'en'];
 document.documentElement.lang=zh?'zh':'en';
 const token=params.get('token')||'';
 const $=id=>document.getElementById(id);
-const top_=$('top'), dot=$('dot'), statusEl=$('status'), extra=$('extra'), take=$('take'), readout=$('readout');
+const top_=$('top'), dot=$('dot'), statusEl=$('status'), extra=$('extra'), take=$('take'), readout=$('readout'), soundBtn=$('sound');
 const stage=$('stage'), frame=$('frame'), view=$('screen'), marks=$('marks'), veil=$('veil'), waitingEl=$('waiting');
 const toastEl=$('toast'), panel=$('panel'), moreMenu=$('more-menu'), nav=$('nav'), tools=$('tools'), more=$('more');
 const pen=view.getContext('2d');
@@ -251,7 +260,7 @@ function connect(){
 }
 // 断线：画面保留并蒙一层说明，按 1、2、5 秒退避重连。
 function lost(){
-  connected=false;socket=null;closeDecoder();endGesture(false);clearPending();
+  connected=false;socket=null;closeDecoder();closeAudio();endGesture(false);clearPending();
   attempt++;
   retryTimer=setTimeout(connect,[1000,2000,5000][Math.min(attempt-1,2)]);
   render();
@@ -364,6 +373,65 @@ function layout(){
 new ResizeObserver(()=>layout()).observe(stage);
 addEventListener('resize',layout); // 缩放页面时 devicePixelRatio 会变
 
+/* ---------- 声音：Opus（WebCodecs AudioDecoder），默认关 ---------- */
+// 只有操作员用 --audio 启动时 device.audio 为真才显示开关；点开才向服务端要声音，关掉即停止解码播放。
+let soundWanted=false, audioCtx=null, audioDec=null, audioConf=null, playAt=0;
+const audioOk=()=>'AudioDecoder' in window&&'AudioContext' in window;
+soundBtn.title=t.soundTitle;
+function soundLabel(){soundBtn.textContent=soundWanted?t.soundOn:t.soundOff;soundBtn.setAttribute('aria-pressed',String(soundWanted));}
+soundLabel();
+if(!audioOk()){soundBtn.disabled=true;soundBtn.title=t.soundUnsupported;}
+soundBtn.addEventListener('click',()=>{
+  if(!audioOk()){toast(t.soundUnsupported,true);return;}
+  soundWanted=!soundWanted;soundLabel();
+  if(soundWanted){
+    // AudioContext 只能在用户手势里创建或恢复，浏览器的自动播放策略要求这样。
+    if(!audioCtx) audioCtx=new AudioContext({latencyHint:'interactive'});
+    audioCtx.resume().catch(()=>{});
+    send({type:'audio',on:true});
+  }else{send({type:'audio',on:false});closeAudio();}
+});
+function closeAudio(){
+  if(audioDec&&audioDec.state!=='closed'){try{audioDec.close();}catch{}}
+  audioDec=null;playAt=0;
+}
+function makeAudioDecoder(description){
+  closeAudio();
+  if(!soundWanted||!audioConf) return;
+  try{
+    const d=new AudioDecoder({output:play,error:()=>{if(d===audioDec) closeAudio();}});
+    const cfg={codec:'opus',sampleRate:audioConf.sampleRate,numberOfChannels:audioConf.channels};
+    if(description) cfg.description=description;
+    d.configure(cfg);audioDec=d;
+  }catch{closeAudio();}
+}
+function onAudioState(m){
+  if(m.state==='on'){audioConf={sampleRate:m.sampleRate||48000,channels:m.channels||2};makeAudioDecoder(null);}
+  else if(m.state==='stopped'){closeAudio();if(soundWanted&&m.reason!=='idle') toast(t.soundStopped(m.reason||''),false);}
+  else if(m.state==='unavailable'){closeAudio();if(soundWanted) toast(t.soundUnavailable(m.message||''),true);}
+}
+function onAudio(buf,head,skip,config){
+  if(!soundWanted) return;
+  const bytes=new Uint8Array(buf,skip);
+  // 配置帧是 OpusHead：带着它重建解码器，之后的包才按它解。
+  if(config){makeAudioDecoder(bytes.slice());return;}
+  if(!audioDec||audioDec.state!=='configured') return;
+  try{audioDec.decode(new EncodedAudioChunk({type:'key',timestamp:Number(head.getBigUint64(16))*1000,data:bytes}));}
+  catch{closeAudio();}
+}
+// 按到达顺序排队播放；落后超过半秒就丢掉积压从当前时间重新开始，宁可跳一下也不越拖越久。
+function play(data){
+  if(!audioCtx||!soundWanted){data.close();return;}
+  const ch=data.numberOfChannels, n=data.numberOfFrames;
+  const out=audioCtx.createBuffer(ch,n,data.sampleRate);
+  for(let i=0;i<ch;i++){const plane=new Float32Array(n);data.copyTo(plane,{planeIndex:i,format:'f32-planar'});out.copyToChannel(plane,i);}
+  data.close();
+  const now=audioCtx.currentTime;
+  if(playAt<now||playAt-now>0.5) playAt=now+0.05;
+  const node=audioCtx.createBufferSource();node.buffer=out;node.connect(audioCtx.destination);node.start(playAt);
+  playAt+=out.duration;
+}
+
 /* ---------- 消息 ---------- */
 // 消息按到达顺序处理，保证一段流的帧在它的解码器配置好之后才送进去。
 let chain=Promise.resolve();
@@ -373,6 +441,7 @@ function onMessage(data){
     const head=new DataView(data), kind=head.getUint8(1), key=(head.getUint8(2)&1)===1, skip=head.getUint16(12);
     if(kind===1) onJpeg(data,skip);
     else if(kind===3) chain=chain.then(()=>onChunk(data,head,skip,key));
+    else if(kind===4) onAudio(data,head,skip,key);
     return; // 不认识的编码跳过
   }
   let m;try{m=JSON.parse(data);}catch{return;}
@@ -383,7 +452,9 @@ function onControl(m){
   case 'ready':
     connected=true;everConnected=true;attempt=0;viewOnly=!!m.view_only;control=null;
     device=m.device||device;codec=(m.mode&&m.mode.codec)||'';
+    if(soundWanted) send({type:'audio',on:true});
     render();layout();break;
+  case 'audio':onAudioState(m);break;
   case 'mode':codec=m.mode&&m.mode.codec||codec;if(codec!=='h264') closeDecoder();render();break;
   case 'stream':
     if(m.codec==='h264'&&!jpegOnly){config={codec:m.webcodecs,optimizeForLatency:true};makeDecoder();}
@@ -416,6 +487,7 @@ function render(){
   if(connected&&codec) bits.push(codec==='h264'?'H.264':codec.toUpperCase());
   extra.textContent=bits.length?'· '+bits.join(' · '):'';
   take.hidden=!alert;
+  soundBtn.hidden=!(device&&device.audio);
   nav.hidden=viewOnly||!device;
   if(viewOnly){panel.hidden=true;moreMenu.hidden=true;}
   const off=!canOperate();

@@ -23,7 +23,7 @@ func parseDisplayOption(options map[string]string) (*int, error) {
 
 func (a *App) executeDisplay(ctx context.Context, automation service.Automation, args []string) (any, error) {
 	if len(args) == 0 {
-		return nil, usageError("Usage: aactl display start|status|stop|create|list|close --device SERIAL [options]; start [--virtual-camera], create [--allow-when-locked], stop [--keep-camera-association]")
+		return nil, usageError("Usage: aactl display start|status|stop|create|list|close|audio-probe --device SERIAL [options]; start [--virtual-camera], create [--allow-when-locked] [--virtual-audio], stop [--keep-camera-association], audio-probe --display N [--seconds 1..3]")
 	}
 	allowed := optionSet("device")
 	required := []string{"device"}
@@ -38,12 +38,17 @@ func (a *App) executeDisplay(ctx context.Context, automation service.Automation,
 		allowed["focus"] = true
 		allowed["camera"] = true
 		allowed["allow-when-locked"] = true
+		allowed["virtual-audio"] = true
 		for _, key := range []string{"width", "height", "dpi"} {
 			allowed[key] = true
 			required = append(required, key)
 		}
 	case "close":
 		allowed["display"] = true
+		required = append(required, "display")
+	case "audio-probe":
+		allowed["display"] = true
+		allowed["seconds"] = true
 		required = append(required, "display")
 	default:
 		return nil, usageError("Unknown display command.")
@@ -52,7 +57,7 @@ func (a *App) executeDisplay(ctx context.Context, automation service.Automation,
 	args = append([]string(nil), args...)
 	for i, value := range args {
 		if (value == "--virtual-camera" && args[0] == "start") || (value == "--keep-camera-association" && args[0] == "stop") ||
-			(value == "--allow-when-locked" && args[0] == "create") {
+			(value == "--allow-when-locked" && args[0] == "create") || (value == "--virtual-audio" && args[0] == "create") {
 			args[i] = value + "=true"
 		}
 	}
@@ -78,6 +83,31 @@ func (a *App) executeDisplay(ctx context.Context, automation service.Automation,
 			return nil, usageError("Use --allow-when-locked to explicitly keep the display usable while the phone is locked.")
 		}
 		r.AllowWhenLocked = true
+	}
+	if value, exists := options["virtual-audio"]; exists {
+		if value != "true" {
+			return nil, usageError("Use --virtual-audio to explicitly create the display on a virtual device for audio forwarding.")
+		}
+		r.VirtualAudio = true
+	}
+	if r.Command == "audio-probe" {
+		id, err := parseDisplayOption(options)
+		if err != nil {
+			return nil, err
+		}
+		r.DisplayID = *id
+		if r.DisplayID == 0 {
+			return nil, usageError("Audio is only captured from a positive helper-owned display ID, never the primary display.")
+		}
+		r.Seconds = 3
+		if options["seconds"] != "" {
+			if r.Seconds, err = parseIntegerOption(options, "seconds"); err != nil {
+				return nil, err
+			}
+			if r.Seconds < 1 || r.Seconds > 3 {
+				return nil, usageError("seconds must be 1..3.")
+			}
+		}
 	}
 	if r.Command == "create" {
 		r.Camera = options["camera"]

@@ -14,7 +14,8 @@ import java.util.Set;
 /** 功能用途：定义有界线协议的纯逻辑入口，避免单测依赖 Android 的 JSON 桩。 */
 final class Protocol {
     record Request(int id, String method, int width, int height, int dpi, int displayId, String focus, String camera, String path,
-            String action, int x, int y, int bitRate, int pointerId, boolean allowWhenLocked) {}
+            String action, int x, int y, int bitRate, int pointerId, boolean allowWhenLocked,
+            boolean virtualAudio, String audioRoute, int seconds) {}
 
     static final class Failure extends Exception {
         final String code;
@@ -49,7 +50,11 @@ final class Protocol {
                 if (fields.containsKey("focus")) expected.add("focus");
                 if (fields.containsKey("camera")) expected.add("camera");
                 if (fields.containsKey("whenLocked")) expected.add("whenLocked");
+                if (fields.containsKey("audio")) expected.add("audio");
             }
+            case "display.audio" -> expected = fields.containsKey("route")
+                    ? Set.of("id", "method", "displayId", "route") : Set.of("id", "method", "displayId");
+            case "display.audioProbe" -> expected = Set.of("id", "method", "displayId", "seconds");
             case "camera.setImage" -> expected = Set.of("id", "method", "displayId", "path");
             case "display.close", "display.capture" -> expected = Set.of("id", "method", "displayId");
             case "input.motion" -> expected = fields.containsKey("pointerId")
@@ -62,7 +67,7 @@ final class Protocol {
         int width = 0, height = 0, dpi = 0, displayId = -1;
         String focus = "isolated";
         String camera = "", path = "";
-        boolean allowWhenLocked = false;
+        boolean allowWhenLocked = false, virtualAudio = false;
         if (method.equals("display.create")) {
             width = integer(fields, "width"); height = integer(fields, "height"); dpi = integer(fields, "dpi");
             Policy.dimensions(width, height, dpi);
@@ -81,6 +86,7 @@ final class Protocol {
                 allowWhenLocked = true;
             }
             UnlockPolicy.compatible(allowWhenLocked, camera);
+            virtualAudio = AudioRules.createOption(fields.get("audio"), camera);
         }
         if (method.equals("camera.setImage")) {
             if (!(fields.get("path") instanceof String)) throw invalid();
@@ -96,8 +102,13 @@ final class Protocol {
         }
         int bitRate = 0;
         if (method.equals("display.stream")) bitRate = VideoPolicy.bitRate(integer(fields, "bitRate"));
+        String audioRoute = "";
+        int seconds = 0;
+        if (method.equals("display.audio")) audioRoute = AudioRules.route(fields.get("route"));
+        if (method.equals("display.audioProbe")) seconds = AudioRules.probeSeconds(integer(fields, "seconds"));
         if (fields.containsKey("displayId")) displayId = integer(fields, "displayId");
-        return new Request(id, method, width, height, dpi, displayId, focus, camera, path, action, x, y, bitRate, pointerId, allowWhenLocked);
+        return new Request(id, method, width, height, dpi, displayId, focus, camera, path, action, x, y, bitRate, pointerId,
+                allowWhenLocked, virtualAudio, audioRoute, seconds);
     }
 
     private static int integer(Map<String, Object> fields, String key) throws Failure {

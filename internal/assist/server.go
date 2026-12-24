@@ -45,6 +45,8 @@ type Options struct {
 	codecsExplicit bool
 	// Bridge 由 CLI 注入，虚拟屏上的非 ASCII 文字经它插入焦点输入框；为空时只支持 ASCII。
 	Bridge TextBridge
+	// Audio 只由操作员的 --audio 开启：把该虚拟屏上应用的声音转发给点开声音的查看者。主屏声音从不采集。
+	Audio bool
 }
 
 // TextBridge 是 assist 在虚拟屏写 Unicode 文字所需的 App Bridge 子集，会话由 `aactl bridge open` 预先建立。
@@ -93,6 +95,7 @@ func ParseOptions(args []string) (Options, error) {
 	flags.IntVar(&o.Quality, "quality", 70, "")
 	flags.IntVar(&o.FPS, "fps", 5, "")
 	flags.IntVar(&o.Display, "display", 0, "")
+	flags.BoolVar(&o.Audio, "audio", false, "")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		// flag 的原始错误可能含有命令行上的私有值，公开输出只使用固定提示。
 		return Options{}, invalid("Invalid assist options.")
@@ -122,6 +125,9 @@ func ParseOptions(args []string) (Options, error) {
 	}
 	if o.Display < 0 {
 		return Options{}, invalid("--display must be 0 (primary) or a positive helper-owned virtual display ID.")
+	}
+	if o.Audio && o.Display == 0 {
+		return Options{}, invalid("--audio only works with --display N (N>0); the primary display's sound is never captured.")
 	}
 	// 虚拟屏能否推 H.264 取决于 helper 能力位，启动时再定；这里只记下用户是否显式要了 H.264。
 	flags.Visit(func(f *flag.Flag) { o.codecsExplicit = o.codecsExplicit || f.Name == "codecs" })
@@ -197,6 +203,13 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 	if err != nil {
 		return false, err
 	}
+	var audio audioOpener
+	if o.Audio {
+		if err := requireAudio(signalContext, vdisplay.New(client), o.Serial); err != nil {
+			return false, err
+		}
+		audio = helperAudio{displays: vdisplay.New(client)}
+	}
 	var live motionSink
 	multiTouch := false
 	if o.Display > 0 && !o.ViewOnly {
@@ -234,11 +247,12 @@ func Serve(parent context.Context, o Options, client *adb.Client, stdin io.Reade
 	}
 	token := hex.EncodeToString(random[:])
 	addr := listener.Addr().String()
-	info := deviceInfo{Serial: o.Serial, Model: device.Model, DisplayID: o.Display, LiveTouch: live != nil, UnicodeText: unicode != nil, MultiTouch: multiTouch, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
+	info := deviceInfo{Serial: o.Serial, Model: device.Model, DisplayID: o.Display, LiveTouch: live != nil, UnicodeText: unicode != nil, MultiTouch: multiTouch, Audio: audio != nil, Width: screen.Width, Height: screen.Height, Rotation: screen.Rotation}
 	h := newHub(ctx, o, input, info, screen, stderr)
 	h.source = source
 	h.motion = live
 	h.unicode = unicode
+	h.audio = audio
 	server := &http.Server{
 		Handler: h.handler(token), ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 10 * time.Second,
 		WriteTimeout: 5 * time.Second, MaxHeaderBytes: 8 * 1024,
