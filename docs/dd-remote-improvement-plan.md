@@ -22,7 +22,7 @@ aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选�
 | P4 | 虚拟屏中文输入（远程 IME 或 UiAutomation 写焦点输入框），收口 N60.10 | 高 | 中 | displayd | 按批准方案（Bridge 光标处拼接插入）代码与单测已完成，缺设备验收，见[规格](../.trae/specs/virtual-display-text-input/spec.md) |
 | P5 | 截图与层级快照加 generation id，动作绑定观察 | 高 | 低 | 无 | 层级代号与动作核对已完成（CLI/MCP），截图不带代号，缺设备验收 |
 | P6 | 手机端自启 displayd（先试 Shizuku，再评估无线调试自配对） | 很高 | 高 | N35 | 未开始 |
-| P7 | 虚拟屏语义快照 | 高 | 中 | App Bridge（推荐）或 displayd | 方案待批准，推荐 Bridge 按显示快照，息屏能否读到靠设备验收，见[规格](../.trae/specs/virtual-display-semantic-snapshot/spec.md) |
+| P7 | 虚拟屏语义快照 | 高 | 中 | App Bridge | 按批准方案（Bridge 按显示快照、锁定时拒绝）代码与单测已完成，缺设备验收，息屏能否读到见验收清单第 7 步，见[规格](../.trae/specs/virtual-display-semantic-snapshot/spec.md) |
 | P8 | App 白名单、主屏泄漏检查、AppOps 敏感权限提醒 | 中 | 中 | P6 | 未开始 |
 | P9 | LICENSE、NOTICE，拆分 README | 中 | 低 | 需要项目所有者选择许可证 | 已完成：所有者选 Apache-2.0；未借用 DD-Remote 代码，暂不需要 NOTICE；README 拆出开发与虚拟屏状态 |
 | P10 | 锁屏挂机（VDM `ALWAYS_UNLOCKED`） | 中 | 中 | N59 安全决策，默认关闭 | 按批准方案（每屏显式开启、仅 CLI、默认关闭）代码与单测已完成，缺设备可行性验证，见[规格](../.trae/specs/locked-screen-virtual-display/spec.md) |

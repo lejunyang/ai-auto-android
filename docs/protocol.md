@@ -187,7 +187,7 @@ token 过期、错误或被 App 撤销时，本地记录会在相应错误后清
 | session.open | 一次性码 | 短期token，使码失效 |
 | session.close | token | 撤销当前会话 |
 | device.info | token | Android/App版本与能力 |
-| ui.snapshot | token | 脱敏Accessibility树，maxDepth 1..100、默认64 |
+| ui.snapshot | token | 脱敏Accessibility树，maxDepth 1..100、默认64；带displayId（不能与targetPackage同用）时改回该显示的白名单窗口列表 `{displayId,windows,maxDepth}`，凭据锁定时拒绝 |
 | ui.foreground | token | 已授权包的当前Activity/包名 |
 | ui.windows | token | 可见窗口及节点树，目标包与深度限制 |
 | ui.transientMessages | token | 已捕获Toast/通知，含eventTimeMs，支持toastsOnly |
@@ -198,7 +198,7 @@ token 过期、错误或被 App 撤销时，本地记录会在相应错误后清
 | recording.replay | token | 回放App私有脚本UUID，仍受本地策略 |
 
 当前hello能力按AndroidBridgeMethods.capabilities()逐项为：bridge.rpc、device.info、
-recording.list、ui.snapshot、ui.foreground、action.execute、action.gesture.composite、
+recording.list、ui.snapshot、ui.snapshot.displayId、ui.foreground、action.execute、action.gesture.composite、
 action.node.extended、action.ime.show、action.text.editing、action.pressKey、action.global.extended、
 visual.action.execute、text.insert、recording.replay。ui.windows与ui.transientMessages现有方法，但没有
 各自同名的独立hello能力项；不可按方法名猜capability。无障碍/视觉/回放按实际可用性上报，

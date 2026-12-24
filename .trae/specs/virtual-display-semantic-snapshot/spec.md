@@ -45,6 +45,17 @@ B 只在设备验收证明 A 息屏看不到、而 B 看得到时再单独提案
 2. 对 P10 `whenLocked:"allow"` 的屏，凭据锁定时语义快照是否也拒绝。推荐拒绝：保持 Bridge「锁屏即暂停会话」的既有边界
    （[virtual-display-screen-off](../virtual-display-screen-off/spec.md) 决策第 1 条），锁屏挂机只用取帧与坐标输入。
 
+## 负责人决定（2026-12-25）
+
+负责人批准两项都按推荐：取数来源用 A（Bridge）；`whenLocked:"allow"` 的屏凭据锁定时也拒绝语义快照。设备验收由负责人稍后自己做。
+
+## 实现与草案的差异
+
+- CLI 入口是 `aactl observe semantic --device SERIAL --display N [--max-depth N]`，走服务层归属核对与代号；`bridge snapshot` 不变。
+- App 的 `WINDOW_UNAVAILABLE` 经 Bridge 协议落到 `CAPABILITY_UNAVAILABLE`（可重试），锁定落到 `PERMISSION_DENIED`（可重试），
+  与 Bridge 现有错误码映射一致，没有新增线上错误码。
+- 输出字段名为 `displaySnapshot`（窗口里是 `windowId, kind, layer, active, focused, bounds, root`），不在窗口上另放 `packageName`，用 `root.packageName`。
+
 ## 契约草案（按推荐 A）
 
 - Bridge `ui.snapshot` 新增可选 `displayId`（非负整数）；省略时行为与现在完全一致（`service.windows`，主屏）。
