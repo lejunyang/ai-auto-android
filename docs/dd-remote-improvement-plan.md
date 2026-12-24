@@ -26,7 +26,7 @@ aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选�
 | P8 | App 白名单、主屏泄漏检查、AppOps 敏感权限提醒 | 中 | 中 | P6 | 未开始 |
 | P9 | LICENSE、NOTICE，拆分 README | 中 | 低 | 需要项目所有者选择许可证 | 已完成：所有者选 Apache-2.0；未借用 DD-Remote 代码，暂不需要 NOTICE；README 拆出开发与虚拟屏状态 |
 | P10 | 锁屏挂机（VDM `ALWAYS_UNLOCKED`） | 中 | 中 | N59 安全决策，默认关闭 | 按批准方案（每屏显式开启、仅 CLI、默认关闭）代码与单测已完成，缺设备可行性验证，见[规格](../.trae/specs/locked-screen-virtual-display/spec.md) |
-| P11 | 虚拟屏声音转发 | 低 | 中 | 录音授权设计；推荐路线需伴生设备关联 | 方案待批准，推荐虚拟设备音频为主、按应用采集为备，先做探针，见[规格](../.trae/specs/virtual-display-audio/spec.md) |
+| P11 | 虚拟屏声音转发 | 低 | 中 | 录音授权设计；虚拟设备音频需伴生设备关联 | 按批准方案（虚拟设备音频与按应用采集两条路线、仅 CLI 开启、手机通知）探针与正式转发代码与单测已完成，缺设备验收（验收清单第 8 步），见[规格](../.trae/specs/virtual-display-audio/spec.md) |
 
 ## 各项要点
 

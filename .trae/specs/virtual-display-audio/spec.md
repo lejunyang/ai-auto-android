@@ -58,6 +58,28 @@ shell 路线没有系统弹窗，aaa 自己承担以下约束：
 1. 采集路线：推荐 C 为主、B 为备；或改选 D（每次手机上点同意）。
 2. 上面的授权设计是否足够，特别是「没有系统弹窗、靠 CLI 开关加手机通知」这一点。推荐接受。
 
+## 负责人决定（2026-12-25）
+
+负责人批准按推荐做：路线 C 为主、B 为备，A 不做；接受「没有系统弹窗、靠 CLI 开关加手机通知」的授权设计。
+负责人要求先把探针和正式转发都写完，设备验证由负责人之后自己做，所以 T0 探针结果出来前没有停下。
+
+## 实现与草案的差异
+
+- 虚拟设备音频必须建在同一个虚拟设备上的屏，普通 DisplayManager 屏用不了。所以新增 `display create --virtual-audio`
+  （displayd `audio:"virtualDevice"`），把屏建在不改锁状态的虚拟设备上；可与 `--allow-when-locked` 同用。
+  其它屏走 B。缺省路线由屏决定，不再是“C 优先、失败退 B”：显式指定或缺省选中的路线不可用都直接报错，不会换路。
+- 能力位改成三个布尔：`audioStream`、`virtualAudio`、`playbackCapture`，可用与否以探针为准。
+- 浏览器侧没有单独的 `aad-audio/1` 消息名：Opus 帧沿用 assist 的 24 字节二进制帧头，编码号 4；状态用 `{"type":"audio","state":...}` 文本消息。
+- 声音包加了类型字节：`[u8 类型][u32 长度][u64 微秒][负载]`，类型 1 配置、2 音频、3 结束（负载为原因），
+  这样 helper 能告诉电脑为什么停（例如该屏应用变了需要重建 uid 规则）。assist 在 `appsChanged` 时 0.5 秒后重连，
+  其它原因 5 秒后重试，打开失败 10 秒后重试。
+- B 的系统接口按 AudioPolicy + AudioMix（`RULE_MATCH_UID`、`ROUTE_FLAG_LOOP_BACK_RENDER`、不开特权采集）实现；
+  uid 来自 `ActivityTaskManager.getAllRootTaskInfosOnDisplay` 的组件包名。C 按 `VirtualDevice.createVirtualAudioDevice`
+  + `startAudioCapture` 实现。两者都只编译过、没有在设备上运行过。
+- 探针 `seconds` 限 1..3（两条路线串行，要在 displayd 单连接 10 秒期限内完成），没有单独的 `route` 参数，两条都试。
+- device-fixture 的提示音页和“禁止被采集”变体没有做：验收改用设备上任意会出声的应用；“尊重禁止采集”这一条
+  目前只靠不开特权采集保证，需要有声明禁止采集的应用时再补验收。
+
 ## 契约草案（按推荐）
 
 - displayd `hello.capabilities.audioStream`：值为可用路线 `"virtualDevice"`（C）或 `"playbackCapture"`（B），都不可用时缺省。

@@ -99,6 +99,34 @@
 失败时发回：失败那一步的完整命令输出、`./bin/aactl bridge info --device SERIAL --json` 的输出（看 `ui.snapshot.displayId`
 能力是否为 true）、设备型号与 Android 版本，以及第 3 步记下的是可读还是不可读。
 
+## 8. 虚拟屏声音转发（P11，先跑探针）
+
+需要 Android 13（API 33）及以上；第 1 至 3 小步建议用 Android 14 或 15 的设备。手机上准备一个会出声的应用
+（例如浏览器里播一段视频，或音乐应用），下文的“出声应用”指它。整步不要在主屏上播放私人内容，探针会如实报告读到的电平。
+
+1. 停掉现有 helper，用 `./bin/aactl display start --device SERIAL --virtual-camera --json` 重新启动，
+   再执行 `./bin/aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --virtual-audio --json`。
+   - 成功：返回的 `audio` 为 `virtualDevice`。记下编号 A。
+   - 返回 `UNSUPPORTED_API`：记下完整输出，这台设备不支持虚拟设备音频，后面只测普通屏。
+2. 另建一块普通屏，记下编号 B。在 A 和 B 上各启动出声应用并开始播放：
+   `./bin/aactl action launch --device SERIAL --display A --package 包名 --json`（B 同理）。
+3. 探针：分别执行 `./bin/aactl display audio-probe --device SERIAL --display A --json` 和 `--display B`。
+   每条路线记下 `available`、`peak`、`code`、`message`。
+   - 通过：A 的 `virtualDevice` 可用且 `peak` 大于 0；B 的 `playbackCapture` 可用且 `peak` 大于 0。
+   - 探针期间手机通知栏出现 “aactl virtual display audio” 的通知，结束后变成 stopped。
+   - 人在手机旁听：A 播放时手机扬声器应该没声音，B 播放时手机照常出声。
+4. 主屏不串音：让出声应用只在主屏播放（虚拟屏上不播），对 B 再跑一次探针。通过：`peak` 为 0 或接近 0。
+5. 浏览器收听：`./bin/aactl assist --device SERIAL --display A --audio`，打开公告里的 `url`，点右上角“声音关”。
+   通过：按钮变“声音开”，几秒内听到 A 上应用的声音；手机有通知。关掉按钮 30 秒后，手机通知变成 stopped。B 同样测一次。
+6. 停止条件：声音开着时，在另一个终端关掉该屏（`display close`），通过：浏览器提示声音已停止。设锁屏密码后对普通屏测一次锁屏，
+   通过：锁定后声音停止，解锁后声音开着时会自动恢复。
+7. 入口检查：`./bin/aactl assist --device SERIAL --audio`（不带 `--display`）应报 `INVALID_ARGUMENT`；
+   MCP 客户端的工具列表里没有任何声音相关工具或参数。
+
+失败时发回：两次探针的完整 JSON、`./bin/aactl display list --device SERIAL --json` 的输出、
+`adb -s SERIAL shell cat /data/local/tmp/aactl-displayd.log` 里含 `audio` 的几行、设备型号与 Android 版本，
+以及第 3 步里手机扬声器有没有声音。探针结果决定以后默认走哪条路线。
+
 ## 9. 收尾与回报
 
 ```bash
