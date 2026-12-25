@@ -110,7 +110,7 @@ func TestMCPDisplayTargetsReachService(t *testing.T) {
 func TestMCPDisplayTargetDoesNotExpandActionSurface(t *testing.T) {
 	f := &displayAutomationFake{}
 	s := connectClient(t, f)
-	for _, action := range []string{"app.stop", "device.wake", "device.sleep", "device.unlock", "shell", "ime.show", "file.push", "ui.drag", "ui.scroll"} {
+	for _, action := range []string{"app.stop", "device.wake", "device.sleep", "device.unlock", "shell", "ime.show", "file.push", "ui.drag", "ui.multiTap", "ui.pathGesture", "app.deeplink"} {
 		callDisplayTool(t, s, ToolActionExecute, map[string]any{"device": "SERIAL", "action": action, "displayId": 7}, false)
 	}
 	for _, id := range []any{-1, 1.5, "0", 2147483648.0} {
@@ -124,14 +124,9 @@ func TestMCPUnsupportedToolsRejectDisplayTarget(t *testing.T) {
 	f := &displayAutomationFake{}
 	s := connectClient(t, f)
 	inputs := map[string]map[string]any{
-		ToolVisualTargetPropose: {"device": "SERIAL", "expectedPackage": "dev.aiauto.fixture", "target": map[string]any{"label": "test"}},
-		ToolVisualActionExecute: {"device": "SERIAL", "expectedPackage": "dev.aiauto.fixture", "target": map[string]any{"label": "test"}, "action": map[string]any{"type": "tap"}},
-		ToolWait:                {"device": "SERIAL", "kind": "package", "operator": "equals", "expected": "dev.aiauto.fixture"},
-		ToolAssert:              {"device": "SERIAL", "kind": "package", "operator": "equals", "expected": "dev.aiauto.fixture"},
-		ToolScrollUntil:         {"device": "SERIAL", "kind": "package", "operator": "equals", "expected": "dev.aiauto.fixture", "direction": "up"},
-		ToolBridgeAction:        {"device": "SERIAL", "action": "ui.click", "resourceId": "id"},
-		ToolBridgeSetText:       {"device": "SERIAL", "text": "test", "resourceId": "id"},
-		ToolImeShow:             {"device": "SERIAL"}, ToolScreenRecord: {"device": "SERIAL", "seconds": 1},
+		ToolBridgeAction:  {"device": "SERIAL", "action": "ui.click", "resourceId": "id"},
+		ToolBridgeSetText: {"device": "SERIAL", "text": "test", "resourceId": "id"},
+		ToolImeShow:       {"device": "SERIAL"}, ToolScreenRecord: {"device": "SERIAL", "seconds": 1},
 		ToolRecordingReplay: {"device": "SERIAL", "scriptId": "123e4567-e89b-42d3-a456-426614174000"},
 	}
 	for name, args := range inputs {

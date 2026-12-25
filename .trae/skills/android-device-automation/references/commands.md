@@ -168,9 +168,10 @@ aactl recording replay --device SERIAL --script 123e4567-e89b-42d3-a456-42661417
 ## 显示目标与焦点策略
 
 坐标必须来自目标显示最新观察，动作后重新读取同屏验证；不得按失败结果盲目重复。
-CLI tap/swipe/long-press/text/key/launch接受--display N，MCP对应六类动作接受displayId。
-0明确主屏且不要求helper，正整数须归helper所有；ui.scroll当前不接显示目标。
-等待/断言/滚动直到、视觉与Bridge工具尚不支持displayId，拒绝后不能去掉参数改向主屏。
+CLI tap/swipe/long-press/scroll/drag/multi-tap/path-gesture/text/key/launch/deeplink接受--display N，
+MCP的七类直连动作与等待/断言/滚动直到接受displayId。0明确主屏且不要求helper，正整数须归helper所有。
+视觉候选与原子视觉动作只接受正整数，主屏请省略。空屏上notExists成立、exists不成立，可先等待再启动应用。
+Bridge工具尚不支持displayId，拒绝后不能去掉参数改向主屏。
 
 ```json
 {"device":"SERIAL","action":"ui.setText","displayId":2,"text":"Ascii"}

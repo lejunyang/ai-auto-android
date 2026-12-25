@@ -137,6 +137,7 @@ func predicateSchema() json.RawMessage {
 				"required":["device","kind","operator"],
 				"properties":{
 					"device":` + deviceSchema() + `,
+					"displayId":` + displayIDSchema() + `,
 					"kind":{"enum":["node","text"]},
 					"operator":{"enum":["exists","notExists","equals","contains","matches"]},
 					"resourceId":{"type":"string","minLength":1,"maxLength":512},
@@ -161,6 +162,7 @@ func predicateSchema() json.RawMessage {
 				"required":["device","kind","operator","expected"],
 				"properties":{
 					"device":` + deviceSchema() + `,
+					"displayId":` + displayIDSchema() + `,
 					"kind":{"enum":["package","window"]},
 					"operator":{"enum":["equals","contains","matches"]},
 					"expected":{"type":"string","minLength":1,"maxLength":1024},
@@ -173,6 +175,7 @@ func predicateSchema() json.RawMessage {
 				"required":["device","kind","operator"],
 				"properties":{
 					"device":` + deviceSchema() + `,
+					"displayId":` + displayIDSchema() + `,
 					"kind":{"const":"uiStable"},
 					"operator":{"const":"stable"},
 					"stableDurationMs":{"type":"integer","minimum":100,"maximum":30000},
@@ -185,6 +188,7 @@ func predicateSchema() json.RawMessage {
 				"required":["device","kind","operator"],
 				"properties":{
 					"device":` + deviceSchema() + `,
+					"displayId":` + displayIDSchema() + `,
 					"kind":{"enum":["newWindow","scrollFinished"]},
 					"operator":{"const":"occurred"},
 					"stableDurationMs":{"type":"integer","minimum":100,"maximum":30000},
@@ -207,6 +211,7 @@ func predicateOutputSchema() json.RawMessage {
 		"required":["device","kind","operator","satisfied","waitedMs","polls"],
 		"properties":{
 			"device":` + deviceSchema() + `,
+			"displayId":` + displayIDSchema() + `,
 			"kind":{"enum":["node","text","package","window","uiStable","newWindow","scrollFinished"]},
 			"operator":{"enum":["exists","notExists","equals","contains","matches","stable","occurred"]},
 			"satisfied":{"type":"boolean"},
@@ -346,6 +351,7 @@ func actionSchema() json.RawMessage {
 				"required":["device","action","direction"],
 				"properties":{
 					"device":` + deviceSchema() + `,
+					"displayId":` + displayIDSchema() + `,
 					"action":{"const":"ui.scroll"},
 					"expectGeneration":` + generationSchema() + `,
 					"direction":{"enum":["up","down","left","right","forward","backward"]},
@@ -706,6 +712,7 @@ func scrollUntilSchema() json.RawMessage {
 		"required":["device","kind","operator","direction"],
 		"properties":{
 			"device":` + deviceSchema() + `,
+			"displayId":` + displayIDSchema() + `,
 			"kind":{"enum":["node","text","package","window","uiStable","newWindow","scrollFinished"]},
 			"operator":{"enum":["exists","notExists","equals","contains","matches","stable","occurred"]},
 			"direction":{"enum":["up","down","left","right","forward","backward"]},

@@ -376,12 +376,13 @@ func (a *App) serveMCP(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		automation = service.NewWithDisplays(client, vdisplay.New(client), bridgeService)
-		desktopVisual = visual.NewDesktopProposalService(client, visual.DesktopOptions{})
+		displays := service.NewWithDisplays(client, vdisplay.New(client), bridgeService)
+		automation = displays
+		desktopVisual = visual.NewDesktopProposalService(client, visual.DesktopOptions{Displays: displays})
 		desktopAttestedVisual = visual.NewDesktopAttestedActionService(
 			client,
 			bridgeService,
-			visual.DesktopAttestedActionOptions{},
+			visual.DesktopAttestedActionOptions{Displays: displays},
 		)
 	}
 	transport := a.MCPTransport

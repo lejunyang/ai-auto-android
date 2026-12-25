@@ -146,7 +146,9 @@ func AttestedActionPortErrorStatus(err error) (ActionCommitStatus, Code, bool) {
 
 // DesktopAttestedActionRequest 只接受设备、目标描述和无坐标动作意图。
 type DesktopAttestedActionRequest struct {
-	Device          string              `json:"device"`
+	Device string `json:"device"`
+	// DisplayID 非空时取证与执行都只作用于该虚拟屏；缺省为主屏并经 App Bridge 执行。
+	DisplayID       *int                `json:"displayId,omitempty"`
 	ExpectedPackage string              `json:"expectedPackage"`
 	Target          DesktopTarget       `json:"target"`
 	Action          DesktopVisualAction `json:"action"`
@@ -171,12 +173,15 @@ type DesktopAttestedActionOptions struct {
 	ObservationID func() string
 	// CandidateConfidence 仅用于受控 provider/test 注入；低于安全阈值仍会失败关闭。
 	CandidateConfidence float64
+	// Displays 为空时带 DisplayID 的请求一律拒绝。
+	Displays DisplayResolver
 }
 
 // DesktopAttestedActionService 编排 fresh propose、原子执行和动作后观察。
 type DesktopAttestedActionService struct {
 	backend             DesktopBackend
 	port                AttestedActionPort
+	displays            DisplayResolver
 	now                 func() time.Time
 	observationID       func() string
 	candidateConfidence float64
@@ -203,6 +208,7 @@ func NewDesktopAttestedActionService(
 	return &DesktopAttestedActionService{
 		backend:             backend,
 		port:                port,
+		displays:            options.Displays,
 		now:                 now,
 		observationID:       observationID,
 		candidateConfidence: candidateConfidence,
@@ -222,7 +228,8 @@ func (service *DesktopAttestedActionService) ProposeAndExecute(
 			ErrorCode:     code,
 		}
 	}
-	if service == nil || service.backend == nil || service.port == nil ||
+	if service == nil || service.backend == nil ||
+		service.port == nil && request.DisplayID == nil ||
 		adb.ValidateSerial(request.Device) != nil ||
 		adb.ValidatePackageName(request.ExpectedPackage) != nil ||
 		!validDesktopTarget(request.Target) ||
@@ -230,9 +237,18 @@ func (service *DesktopAttestedActionService) ProposeAndExecute(
 		return rejected(CodeObservationInvalid)
 	}
 
-	source, err := service.capture(ctx, request, true)
+	backend, port := service.backend, service.port
+	if request.DisplayID != nil {
+		target, err := resolveDisplay(ctx, service.displays, request.Device, *request.DisplayID)
+		if err != nil {
+			return rejected(displayErrorCode(err, CodeObservationInvalid))
+		}
+		backend, port = target.Backend, displayActionPort{target: target}
+	}
+
+	source, err := service.capture(ctx, backend, request, true)
 	if err != nil {
-		return rejected(errorCodeOr(err, CodeObservationInvalid))
+		return rejected(displayErrorCode(err, CodeObservationInvalid))
 	}
 	defer source.clear()
 	now := service.now().UTC()
@@ -245,9 +261,9 @@ func (service *DesktopAttestedActionService) ProposeAndExecute(
 	candidate.ObservationID = observationID
 	deviceFingerprint := fingerprintDesktopDevice(source.device)
 
-	preCommit, err := service.capture(ctx, request, true)
+	preCommit, err := service.capture(ctx, backend, request, true)
 	if err != nil {
-		return rejected(errorCodeOr(err, CodeObservationInvalid))
+		return rejected(displayErrorCode(err, CodeObservationInvalid))
 	}
 	defer preCommit.clear()
 	if fingerprintDesktopDevice(preCommit.device) != deviceFingerprint {
@@ -274,7 +290,7 @@ func (service *DesktopAttestedActionService) ProposeAndExecute(
 
 	portImage := bytes.Clone(source.image)
 	defer clearBytes(portImage)
-	portResult, portErr := service.port.ExecuteAttestedVisualAction(
+	portResult, portErr := port.ExecuteAttestedVisualAction(
 		ctx,
 		AttestedActionPortRequest{
 			DeviceSerial:      request.Device,
@@ -290,7 +306,7 @@ func (service *DesktopAttestedActionService) ProposeAndExecute(
 		},
 	)
 
-	post, postErr := service.capture(ctx, request, false)
+	post, postErr := service.capture(ctx, backend, request, false)
 	if postErr == nil {
 		defer post.clear()
 	}
@@ -365,30 +381,31 @@ type desktopActionCapture struct {
 
 func (service *DesktopAttestedActionService) capture(
 	ctx context.Context,
+	backend DesktopBackend,
 	request DesktopAttestedActionRequest,
 	requireCandidate bool,
 ) (*desktopActionCapture, error) {
-	initialDevice, err := service.backend.DeviceInfo(ctx, request.Device)
+	initialDevice, err := backend.DeviceInfo(ctx, request.Device)
 	if err != nil {
 		return nil, err
 	}
 	if !validDesktopDevice(initialDevice, request.Device) {
 		return nil, NewError(CodeObservationInvalid)
 	}
-	before, err := service.backend.Hierarchy(ctx, request.Device)
+	before, err := backend.Hierarchy(ctx, request.Device)
 	if err != nil {
 		return nil, err
 	}
-	screenshot, err := service.backend.Screenshot(ctx, request.Device)
+	screenshot, err := backend.Screenshot(ctx, request.Device)
 	if err != nil {
 		return nil, err
 	}
 	defer clearBytes(screenshot.Bytes)
-	after, err := service.backend.Hierarchy(ctx, request.Device)
+	after, err := backend.Hierarchy(ctx, request.Device)
 	if err != nil {
 		return nil, err
 	}
-	finalDevice, err := service.backend.DeviceInfo(ctx, request.Device)
+	finalDevice, err := backend.DeviceInfo(ctx, request.Device)
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +418,7 @@ func (service *DesktopAttestedActionService) capture(
 		before.Bytes != after.Bytes {
 		return nil, NewError(CodeObservationIDDrift)
 	}
-	parsed, err := parseDesktopHierarchy(before.XML)
+	parsed, err := parseDesktopObservation(before.XML, request.DisplayID != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +432,8 @@ func (service *DesktopAttestedActionService) capture(
 	if screenshot.SHA256 != hashDesktopBytes(screenshot.Bytes) {
 		return nil, NewError(CodeImageUnverified)
 	}
-	if len(screenshot.Bytes) > desktopAttestedMaxPNGBytes {
+	// 这个上限来自 Bridge 单条消息预算；虚拟屏的图片不离开电脑，不受它约束。
+	if request.DisplayID == nil && len(screenshot.Bytes) > desktopAttestedMaxPNGBytes {
 		return nil, NewError(CodeImageBudgetExceeded)
 	}
 	if desktopBlackPNG(screenshot.Bytes) {
@@ -434,6 +452,10 @@ func (service *DesktopAttestedActionService) capture(
 		return nil, err
 	}
 	if requireCandidate {
+		rawCandidates, err = parsed.visibleCandidates(rawCandidates, config.Width, config.Height)
+		if err != nil {
+			return nil, err
+		}
 		switch len(rawCandidates) {
 		case 0:
 			return nil, NewError(CodeCandidateNotFound)

@@ -42,8 +42,9 @@ Schema 位于 [`../protocol/schema/v1/`](../protocol/schema/v1/)，运行限制�
 ### 虚拟显示 CLI 结果
 
 `display start/stop` 仅由操作员 CLI 提供；MCP 的 android_display_list/status/create/close
-提供独立风险门下的屏幕管理。观察的 screenshot/hierarchy 与六类既有动作接受可选
-displayId（CLI为--display）；0明确主屏且不查helper，正整数先核对归属。其它工具拒绝该参数。
+提供独立风险门下的屏幕管理。观察的 screenshot/hierarchy/semantic、七类既有动作与等待/断言/滚动直到接受可选
+displayId（CLI为--display）；0明确主屏且不查helper，正整数先核对归属。视觉候选与原子视觉动作只接受正整数。
+其它工具拒绝该参数。
 create 的 focus 枚举 isolated/steal，默认 isolated；list/status返回focus、focusIsolated。
 API33如实false；API34+ isolated保护主屏输入但息屏无层级/虚拟屏无IME，steal可息屏读层级
 但会打断主屏输入。动作面及参数详见[虚拟显示操作](virtual-display.md)。
@@ -341,8 +342,8 @@ android_screen_record，不是脚本列表或回放。
 
 直连动作、四种语义Bridge动作（ui.click/longClick/scrollIntoView/nodeAction）、文件传输
 和虚拟屏管理各守独立风险门；原子视觉动作另外校验有效授权/attestation。ui.setText的
-Unicode入口是android_bridge_set_text，ime.show只承诺聚焦。虚拟屏目标仅接已列六类
-直连动作和两类观察，不能通过displayId扩张任何门的准入标准。
+Unicode入口是android_bridge_set_text，ime.show只承诺聚焦。虚拟屏目标仅接已列七类
+直连动作、三类观察、判据和视觉工具，不能通过displayId扩张任何门的准入标准。
 
 MCP无doctor、Wi-Fi配对/连接、Bridge open/info/close、helper启停、权限授予或任意shell。
 CLI bridge action并未整体透传给模型；MCP仅给经过独立门批准的语义子集。只读视觉候选

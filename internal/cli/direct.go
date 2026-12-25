@@ -403,9 +403,13 @@ func (a *App) executeAction(
 		})
 	case "scroll":
 		options, err := parseNamedOptions(args[1:], optionSpec{
-			allowed:  optionSet("device", "direction", "amount"),
+			allowed:  optionSet("device", "direction", "amount", "display"),
 			required: []string{"device", "direction"},
 		})
+		if err != nil {
+			return nil, err
+		}
+		displayID, err := parseDisplayOption(options)
 		if err != nil {
 			return nil, err
 		}
@@ -425,6 +429,7 @@ func (a *App) executeAction(
 		return automation.ExecuteAction(ctx, service.ActionRequest{
 			Device:    options["device"],
 			Action:    service.ActionScroll,
+			DisplayID: displayID,
 			Direction: options["direction"],
 			Amount:    amount,
 		})
@@ -524,11 +529,15 @@ func (a *App) executeActionExtra(
 	switch args[0] {
 	case "drag":
 		options, parseErr := parseNamedOptions(args[1:], optionSpec{
-			allowed:  optionSet("device", "x1", "y1", "x2", "y2", "duration"),
+			allowed:  optionSet("device", "x1", "y1", "x2", "y2", "duration", "display"),
 			required: []string{"device", "x1", "y1", "x2", "y2"},
 		})
 		if parseErr != nil {
 			return nil, true, parseErr
+		}
+		displayID, displayErr := parseDisplayOption(options)
+		if displayErr != nil {
+			return nil, true, displayErr
 		}
 		values := make(map[string]int, 4)
 		for _, name := range []string{"x1", "y1", "x2", "y2"} {
@@ -539,12 +548,13 @@ func (a *App) executeActionExtra(
 			values[name] = value
 		}
 		request := service.ActionRequest{
-			Device: options["device"],
-			Action: service.ActionDrag,
-			StartX: values["x1"],
-			StartY: values["y1"],
-			EndX:   values["x2"],
-			EndY:   values["y2"],
+			Device:    options["device"],
+			Action:    service.ActionDrag,
+			DisplayID: displayID,
+			StartX:    values["x1"],
+			StartY:    values["y1"],
+			EndX:      values["x2"],
+			EndY:      values["y2"],
 		}
 		if _, present := options["duration"]; present {
 			duration, intErr := parseIntegerOption(options, "duration")
@@ -558,11 +568,15 @@ func (a *App) executeActionExtra(
 
 	case "multi-tap":
 		options, parseErr := parseNamedOptions(args[1:], optionSpec{
-			allowed:  optionSet("device", "x", "y", "taps"),
+			allowed:  optionSet("device", "x", "y", "taps", "display"),
 			required: []string{"device", "x", "y"},
 		})
 		if parseErr != nil {
 			return nil, true, parseErr
+		}
+		displayID, displayErr := parseDisplayOption(options)
+		if displayErr != nil {
+			return nil, true, displayErr
 		}
 		x, intErr := parseIntegerOption(options, "x")
 		if intErr != nil {
@@ -573,10 +587,11 @@ func (a *App) executeActionExtra(
 			return nil, true, intErr
 		}
 		request := service.ActionRequest{
-			Device: options["device"],
-			Action: service.ActionMultiTap,
-			X:      x,
-			Y:      y,
+			Device:    options["device"],
+			Action:    service.ActionMultiTap,
+			DisplayID: displayID,
+			X:         x,
+			Y:         y,
 		}
 		if _, present := options["taps"]; present {
 			taps, tapErr := parseIntegerOption(options, "taps")
@@ -590,20 +605,25 @@ func (a *App) executeActionExtra(
 
 	case "path-gesture":
 		options, parseErr := parseNamedOptions(args[1:], optionSpec{
-			allowed:  optionSet("device", "points", "duration"),
+			allowed:  optionSet("device", "points", "duration", "display"),
 			required: []string{"device", "points"},
 		})
 		if parseErr != nil {
 			return nil, true, parseErr
+		}
+		displayID, displayErr := parseDisplayOption(options)
+		if displayErr != nil {
+			return nil, true, displayErr
 		}
 		points, pointsErr := parsePointList(options["points"])
 		if pointsErr != nil {
 			return nil, true, pointsErr
 		}
 		request := service.ActionRequest{
-			Device: options["device"],
-			Action: service.ActionPathGesture,
-			Points: points,
+			Device:    options["device"],
+			Action:    service.ActionPathGesture,
+			DisplayID: displayID,
+			Points:    points,
 		}
 		if _, present := options["duration"]; present {
 			duration, intErr := parseIntegerOption(options, "duration")
@@ -680,11 +700,15 @@ func (a *App) executeActionExtra(
 
 	case "deeplink":
 		options, parseErr := parseNamedOptions(args[1:], optionSpec{
-			allowed:  optionSet("device", "uri", "package"),
+			allowed:  optionSet("device", "uri", "package", "display"),
 			required: []string{"device", "uri"},
 		})
 		if parseErr != nil {
 			return nil, true, parseErr
+		}
+		displayID, displayErr := parseDisplayOption(options)
+		if displayErr != nil {
+			return nil, true, displayErr
 		}
 		targetPackage := options["package"]
 		if targetPackage != "" {
@@ -693,10 +717,11 @@ func (a *App) executeActionExtra(
 			}
 		}
 		actionResult, actionErr := automation.ExecuteAction(ctx, service.ActionRequest{
-			Device:  options["device"],
-			Action:  service.ActionDeeplink,
-			URI:     options["uri"],
-			Package: targetPackage,
+			Device:    options["device"],
+			Action:    service.ActionDeeplink,
+			DisplayID: displayID,
+			URI:       options["uri"],
+			Package:   targetPackage,
 		})
 		return actionResult, true, actionErr
 	}

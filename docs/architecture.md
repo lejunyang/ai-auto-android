@@ -76,7 +76,7 @@ UIAutomator XML 或坐标，不提供Accessibility选择器或语义录制脚本
 
 CLI 的 `display` 与可选 `--display` 在直接 ADB 后端上增加 shell 身份辅助进程。
 APK 只作 `app_process` 的 CLASSPATH，不安装、不申请权限。helper部署/启停只有CLI，
-MCP提供独立风险门下的四种管理，以及带displayId的两种观察/六类既有动作；App/Bridge不接多显示。
+MCP提供独立风险门下的四种管理，以及带displayId的三种观察/七类既有动作/判据/视觉工具；Bridge选择器动作不接多显示。
 虚拟屏需要 API33+；只有 API35 模拟器已做设备验证，API33/34 与真机/OEM 尚待验收。
 
 ```text

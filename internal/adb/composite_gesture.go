@@ -209,10 +209,12 @@ func (c *Client) motionEvent(
 	serial, action string,
 	point Point,
 ) error {
-	return c.runAction(ctx, serial, []string{
-		"-s", serial, "shell", "input", "motionevent",
-		action, strconv.Itoa(point.X), strconv.Itoa(point.Y),
-	}, process.Options{Timeout: 10 * time.Second})
+	args := []string{"-s", serial, "shell", "input"}
+	if c.displayID != nil {
+		args = append(args, "-d", strconv.Itoa(*c.displayID))
+	}
+	args = append(args, "motionevent", action, strconv.Itoa(point.X), strconv.Itoa(point.Y))
+	return c.runAction(ctx, serial, args, process.Options{Timeout: 10 * time.Second})
 }
 
 // interpolate 在两点之间取第 step/steps 个插值点。

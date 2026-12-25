@@ -26,6 +26,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -308,10 +309,11 @@ func (c *Client) OpenDeeplink(
 	if err := c.requireOnlineDevice(ctx, serial); err != nil {
 		return ActionResult{}, err
 	}
-	args := []string{
-		"-s", serial, "shell", "am", "start",
-		"-a", "android.intent.action.VIEW", "-d", uri,
+	args := []string{"-s", serial, "shell", "am", "start"}
+	if c.displayID != nil {
+		args = append(args, "--display", strconv.Itoa(*c.displayID))
 	}
+	args = append(args, "-a", "android.intent.action.VIEW", "-d", uri)
 	if packageName != "" {
 		args = append(args, "-p", packageName)
 	}

@@ -50,7 +50,7 @@ func (a *App) executeCheck(
 func parsePredicateOptions(args []string) (service.PredicateRequest, error) {
 	options, err := parseNamedOptions(args, optionSpec{
 		allowed: optionSet(
-			"device", "kind", "operator",
+			"device", "display", "kind", "operator",
 			"resource-id", "text", "description", "class-name", "package",
 			"expected", "timeout-ms", "stable-duration-ms",
 		),
@@ -60,7 +60,12 @@ func parsePredicateOptions(args []string) (service.PredicateRequest, error) {
 		return service.PredicateRequest{}, err
 	}
 
+	displayID, err := parseDisplayOption(options)
+	if err != nil {
+		return service.PredicateRequest{}, err
+	}
 	request := service.PredicateRequest{
+		DisplayID:   displayID,
 		Device:      options["device"],
 		Kind:        options["kind"],
 		Operator:    options["operator"],
@@ -98,7 +103,7 @@ func (a *App) executeScrollUntil(
 ) (any, error) {
 	options, err := parseNamedOptions(args, optionSpec{
 		allowed: optionSet(
-			"device", "kind", "operator",
+			"device", "display", "kind", "operator",
 			"resource-id", "text", "description", "class-name", "package",
 			"expected", "timeout-ms", "stable-duration-ms",
 			"direction", "amount", "max-scrolls",
@@ -108,7 +113,12 @@ func (a *App) executeScrollUntil(
 	if err != nil {
 		return nil, err
 	}
+	displayID, err := parseDisplayOption(options)
+	if err != nil {
+		return nil, err
+	}
 	until := service.PredicateRequest{
+		DisplayID:   displayID,
 		Device:      options["device"],
 		Kind:        options["kind"],
 		Operator:    options["operator"],

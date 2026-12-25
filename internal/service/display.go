@@ -227,7 +227,8 @@ func (s *Service) targetDisplay(ctx context.Context, device string, id int) (Dir
 
 func (s *Service) actionDisplay(ctx context.Context, r ActionRequest) (adb.ActionResult, error) {
 	switch r.Action {
-	case ActionTap, ActionSwipe, ActionLongClick, ActionSetText, ActionPressKey, ActionLaunch:
+	case ActionTap, ActionSwipe, ActionLongClick, ActionSetText, ActionPressKey, ActionLaunch,
+		ActionScroll, ActionDrag, ActionMultiTap, ActionPathGesture, ActionDeeplink:
 	default:
 		return adb.ActionResult{}, invalid("This action does not support a virtual display target.")
 	}

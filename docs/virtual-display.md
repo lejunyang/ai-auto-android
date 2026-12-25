@@ -77,7 +77,8 @@ BACK 直接作用于应用，在根页面会退出，**不会先收键盘**。st
 | display list / status | 每屏返回 displayId、尺寸、focus、focusIsolated；status 另含凭据锁、显示组与保活诊断 |
 | display close | --display N；只能关闭 helper 拥有的正整数显示，销毁其上内容 |
 | observe screenshot / hierarchy | 可选 --display N；截图须 --output PATH |
-| action tap / swipe / long-press / text / key / launch | 在原参数外接受 --display N |
+| action tap / swipe / long-press / scroll / drag / multi-tap / path-gesture / text / key / launch / deeplink | 在原参数外接受 --display N |
+| check wait / assert / scroll-until | 可选 --display N；判据与滚动只作用于该屏 |
 | assist | `--display N` 在浏览器实时查看并人工操作该屏（helper 支持时为 H.264，否则 JPEG），见[浏览器人工操作](assist.md) |
 | action sleep / wake | 只作用于主屏，不接受 --display；MCP 不开放这两个动作 |
 
@@ -125,7 +126,7 @@ MCP 总工具数为 20。本规格增加的四个管理工具走独立风险门�
 
 android_observe 的 screenshot、hierarchy、semantic 接受可选 displayId，0 明确主屏，正整数先验归属。
 层级结果带 displayId、format、xml、sizeBytes、sha256；截图返回 PNG image content 与元数据。
-android_action_execute 的以下六类既有动作接受同名 displayId，依据是 service 的目标路由与
+android_action_execute 的以下七类既有动作接受同名 displayId，依据是 service 的目标路由与
 既有模型白名单的交集；没有扩大动作面：
 
 | action | 既有参数与路由依据 |
@@ -133,13 +134,21 @@ android_action_execute 的以下六类既有动作接受同名 displayId，依�
 | ui.tap | x、y；固定 input -d N tap |
 | ui.swipe | startX/startY/endX/endY、可选 durationMs；固定 input -d N swipe |
 | ui.longClick | x、y、可选 durationMs；同点长时 swipe，不增加长按语义能力 |
+| ui.scroll | direction、可选 amount；先读目标屏当前尺寸，再以 input -d N swipe 合成；读不到尺寸就拒绝 |
 | ui.setText | text；固定 input -d N text，仅受限 ASCII |
 | ui.pressKey | key；固定 input -d N keyevent，沿用 21 键白名单 |
 | app.launch | package、可选 activity；固定 am start --display N，沿用既有准入 |
 
-ui.scroll 目前依据主屏尺寸，不接受 displayId，包括 0。其它观察、等待/断言/滚动直到、
-视觉与 Bridge 工具均拒绝 displayId；不得通过删除参数改向主屏。Bridge 的 Unicode 文本工具
-也不能作为虚拟屏中文输入的替代。app.stop、device.sleep/wake 不因目标显示而获准。
+android_wait、android_assert、android_scroll_until 也接受 displayId，只看该屏的窗口：没有焦点的状态栏等系统窗口不参与；
+屏上没有窗口时按空界面求值（notExists 成立，exists 与 uiStable 不成立），所以可以先等待再启动应用；
+返回前会再核对一次归属，等待期间屏被关闭报 DISPLAY_NOT_FOUND，不会当成元素消失。滚动直到要求屏上有内容。
+
+android_visual_target_propose 与 android_visual_action_execute 接受正整数 displayId（不接受 0，主屏请省略）。
+虚拟屏的取证用该屏层级与 helper 截图，执行前重新取证比对，再用 input -d N 执行并检查该屏确有变化，
+route 为 adb-display-input；落点被输入法或弹层盖住时返回 CANDIDATE_INVALID，显示旋转时返回 SCREEN_INVALID。
+
+其它观察与 Bridge 工具仍拒绝 displayId；不得通过删除参数改向主屏。Bridge 的 Unicode 文本工具
+也不能作为虚拟屏中文输入的替代。拖拽、连击、折线与深链的 --display 只在 CLI。app.stop、device.sleep/wake 不因目标显示而获准。
 
 示例 tools/call 的 name 与 arguments：
 
@@ -297,7 +306,7 @@ CLI 的 AACTL_ADB_PATH 指向实际 adb.exe；Git Bash 先 export MSYS_NO_PATHCO
 普通层级读取的是活动窗口，虚拟屏有焦点时可能返回虚拟屏内容。凭据锁定拒绝取帧；
 组休眠后必须关闭重建，其上应用内容会销毁。已在主屏运行的应用向虚拟屏启动会整体
 移过去。API33 无法查询显示组唤醒状态，真机/OEM 与 API33/34 兼容性尚未验收。
-MCP 已提供四个虚拟屏管理工具，以及带 displayId 的截图/层级和六类既有动作；
+MCP 已提供四个虚拟屏管理工具，以及带 displayId 的截图/层级/语义观察、七类既有动作、判据与视觉工具；
 helper 启停仍只有 CLI，App Bridge 尚无多显示出口。focus 默认 isolated，保护主屏输入，
 但虚拟屏没有输入法且主屏息屏时读不到层级；steal 可息屏挂机，会打断主屏输入法。
 API33 两策略均无法隔离；0 明确主屏且不要求 helper。isolated 的 BACK 直接作用于应用，

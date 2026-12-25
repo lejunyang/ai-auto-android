@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 
 	"github.com/lejunyang/ai-auto-android/internal/apperr"
 	"github.com/lejunyang/ai-auto-android/internal/service"
@@ -85,6 +86,39 @@ func registerDisplayTools(server *mcp.Server, automation service.Automation) {
 			return nil, result, displayToolError(err)
 		})
 	}
+}
+
+// displayPredicateNote 说明判据类工具的显示目标语义；三个工具共用同一句，避免各写一份后走样。
+const displayPredicateNote = "Pass displayId to evaluate and scroll one display only (0 explicitly selects primary, positive IDs must belong to the operator-started helper); a display without windows counts as an empty screen, and failures never fall back to primary."
+
+// targetError 只在调用方指定了显示时保留稳定错误码，省略目标的既有错误文本不变。
+func targetError(displayID *int, err error) error {
+	if displayID == nil {
+		return err
+	}
+	return displayToolError(err)
+}
+
+// ownedDisplay 是视觉工具自行解码时的虚拟屏编号。
+//
+// 这两个工具不经 SDK 的 schema 校验，而标准解码会把 null 当成省略；那样动作就会落到主屏，所以这里明确拒绝。
+type ownedDisplay struct{ id *int }
+
+func (d *ownedDisplay) UnmarshalJSON(raw []byte) error {
+	var id *int
+	if err := json.Unmarshal(raw, &id); err != nil {
+		return err
+	}
+	if id == nil || *id < 1 || *id > math.MaxInt32 {
+		return errors.New("displayId must be a positive helper-owned display ID")
+	}
+	d.id = id
+	return nil
+}
+
+// ownedDisplayIDSchema 用于视觉工具：只接受虚拟屏，主屏必须省略该字段。
+func ownedDisplayIDSchema() string {
+	return `{"type":"integer","minimum":1,"maximum":2147483647}`
 }
 
 func displayIDSchema() string {

@@ -46,7 +46,9 @@ type DesktopTarget struct {
 
 // DesktopProposalRequest 固定明确设备、预期前台包和模板目标。
 type DesktopProposalRequest struct {
-	Device          string        `json:"device"`
+	Device string `json:"device"`
+	// DisplayID 非空时只观察该虚拟屏；缺省为主屏。
+	DisplayID       *int          `json:"displayId,omitempty"`
 	ExpectedPackage string        `json:"expectedPackage"`
 	Target          DesktopTarget `json:"target"`
 }
@@ -55,11 +57,14 @@ type DesktopProposalRequest struct {
 type DesktopOptions struct {
 	Now           func() time.Time
 	ObservationID func() string
+	// Displays 为空时带 DisplayID 的请求一律拒绝。
+	Displays DisplayResolver
 }
 
 // DesktopProposalService 绑定同轮桌面采集并只返回模板候选。
 type DesktopProposalService struct {
 	backend       DesktopBackend
+	displays      DisplayResolver
 	now           func() time.Time
 	observationID func() string
 }
@@ -88,6 +93,7 @@ func NewDesktopProposalService(
 	}
 	return &DesktopProposalService{
 		backend:       backend,
+		displays:      options.Displays,
 		now:           now,
 		observationID: observationID,
 	}
@@ -105,27 +111,35 @@ func (service *DesktopProposalService) Propose(
 		return nil, NewError(CodeObservationInvalid)
 	}
 
-	initialDevice, err := service.backend.DeviceInfo(ctx, request.Device)
+	backend := service.backend
+	if request.DisplayID != nil {
+		target, err := resolveDisplay(ctx, service.displays, request.Device, *request.DisplayID)
+		if err != nil {
+			return nil, err
+		}
+		backend = target.Backend
+	}
+	initialDevice, err := backend.DeviceInfo(ctx, request.Device)
 	if err != nil {
 		return nil, err
 	}
 	if !validDesktopDevice(initialDevice, request.Device) {
 		return nil, NewError(CodeObservationInvalid)
 	}
-	before, err := service.backend.Hierarchy(ctx, request.Device)
+	before, err := backend.Hierarchy(ctx, request.Device)
 	if err != nil {
 		return nil, err
 	}
-	screenshot, err := service.backend.Screenshot(ctx, request.Device)
+	screenshot, err := backend.Screenshot(ctx, request.Device)
 	if err != nil {
 		return nil, err
 	}
 	defer clearBytes(screenshot.Bytes)
-	after, err := service.backend.Hierarchy(ctx, request.Device)
+	after, err := backend.Hierarchy(ctx, request.Device)
 	if err != nil {
 		return nil, err
 	}
-	finalDevice, err := service.backend.DeviceInfo(ctx, request.Device)
+	finalDevice, err := backend.DeviceInfo(ctx, request.Device)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +153,7 @@ func (service *DesktopProposalService) Propose(
 		return nil, NewError(CodeObservationIDDrift)
 	}
 
-	parsed, err := parseDesktopHierarchy(before.XML)
+	parsed, err := parseDesktopObservation(before.XML, request.DisplayID != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +180,10 @@ func (service *DesktopProposalService) Propose(
 		screen,
 		crop,
 	)
+	if err != nil {
+		return nil, err
+	}
+	matches, err = parsed.visibleCandidates(matches, config.Width, config.Height)
 	if err != nil {
 		return nil, err
 	}
@@ -312,6 +330,8 @@ type desktopHierarchyDocument struct {
 	rotation          int
 	foregroundPackage string
 	root              desktopXMLNode
+	// occluders 是盖在目标窗口上方的窗口范围，只有按显示的窗口列表才会填写。
+	occluders []PixelBounds
 }
 
 type desktopXMLNode struct {
@@ -322,6 +342,13 @@ type desktopXMLNode struct {
 	Password           bool             `xml:"password,attr"`
 	Bounds             string           `xml:"bounds,attr"`
 	Children           []desktopXMLNode `xml:"node"`
+}
+
+func parseDesktopObservation(source string, display bool) (desktopHierarchyDocument, error) {
+	if display {
+		return parseDisplayWindows(source)
+	}
+	return parseDesktopHierarchy(source)
 }
 
 func parseDesktopHierarchy(source string) (desktopHierarchyDocument, error) {
