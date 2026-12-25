@@ -79,6 +79,11 @@ func (c *Client) InspectDisplayd(ctx context.Context, serial string) (DisplaydSt
 	for _, line := range strings.Split(sockets, "\n") {
 		f := strings.Fields(line)
 		if len(f) == 8 && f[7] == "@"+DisplaydSocket {
+			// helper 已接受的连接沿用监听名（flags 0，状态 02 待接受、03 已连接、04 断开中），不是另一个监听者；
+			// 只绑定未监听的条目（状态 01）仍按抢占处理。
+			if f[3] == "00000000" && f[5] != "01" {
+				continue
+			}
 			if inode != "" || f[3] != "00010000" || f[4] != "0001" {
 				return state, identityError()
 			}
