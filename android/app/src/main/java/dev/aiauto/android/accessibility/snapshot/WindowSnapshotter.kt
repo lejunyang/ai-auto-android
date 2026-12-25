@@ -36,17 +36,23 @@ class WindowSnapshotter(
      *
      * 返回顺序按 layer 降序（最上层在前），layer 相同时活动窗口优先。
      * 坐标动作必须命中最上层窗口，顺序即优先级。
+     *
+     * 每次都先丢弃框架缓存，避免把点按之前的旧界面当成当前界面。
      */
-    fun snapshotWindows(service: AccessibilityService): List<UiWindowSnapshot> =
-        snapshotWindowList(runCatching { service.windows }.getOrNull().orEmpty())
+    fun snapshotWindows(service: AccessibilityService): List<UiWindowSnapshot> {
+        service.dropNodeCache(sdkInt)
+        return snapshotWindowList(runCatching { service.windows }.getOrNull().orEmpty())
+    }
 
     /**
      * 枚举指定显示上的窗口快照，供虚拟屏语义快照使用。
      *
      * 与 snapshotWindows 共用同一套截断与排序规则，只是窗口来源换成 getWindowsOnAllDisplays。
      */
-    fun snapshotDisplayWindows(service: AccessibilityService, displayId: Int): List<UiWindowSnapshot> =
-        snapshotWindowList(service.windowsOnDisplay(displayId))
+    fun snapshotDisplayWindows(service: AccessibilityService, displayId: Int): List<UiWindowSnapshot> {
+        service.dropNodeCache(sdkInt)
+        return snapshotWindowList(service.windowsOnDisplay(displayId))
+    }
 
     private fun snapshotWindowList(windows: List<AccessibilityWindowInfo>): List<UiWindowSnapshot> {
         val snapshots = ArrayList<UiWindowSnapshot>(minOf(windows.size, maxWindows))
