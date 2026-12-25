@@ -72,7 +72,8 @@ steal，并接受主屏输入被打断。两种策略息屏时均可取帧和注
 API33 没有禁止抢焦点标志：两种策略标志都为 15819，focusIsolated:false；
 hello.capabilities.focusIsolation:false，不能依赖 isolated 保护主屏输入。API34+ 分别为
 130507 / 64971，均不含 SECURE。focusIsolated 表示当前 API 启用了标志，不是 OEM 实测保证。
-API33/34、真机/OEM、硬件键盘仍未验收。
+API33/34 已在模拟器上验收：API34 的 isolated 不影响主屏，API33 点虚拟屏输入框会让输入法出现在主屏。
+真机/OEM、硬件键盘仍未验收。
 
 isolated 虚拟屏没有输入法，只能用按键注入支持的受限 ASCII 文本；中文与 IME 输入未接入。
 BACK 直接作用于应用，在根页面会退出，**不会先收键盘**。steal 下输入法会服务虚拟屏，
@@ -225,7 +226,7 @@ aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --allow
   `cmd notification` 发的通知可被划掉，划掉不影响自动关闭。
 - 不能与 `--camera back` 同用。`display list` 每屏返回 `whenLocked`：`allow` 或 `pause`。
 
-这一能力还没有在任何设备上验证，见[设备验收清单](dd-remote-acceptance.md)第 6 步。
+这一能力已在 API 34 与 35 模拟器上验证，真机还没有，见[设备验收清单](dd-remote-acceptance.md)第 6 步。
 
 ### 声音屏与声音探针（操作员显式开启）
 
@@ -236,11 +237,11 @@ aactl display audio-probe --device SERIAL --display N --seconds 3 --json
 aactl assist --device SERIAL --display N --audio
 ```
 
-`--virtual-audio` 把屏建在虚拟设备上，`assist --audio` 时用虚拟设备音频只采该屏应用、手机不出声；需要 API 33+ 与
+`--virtual-audio` 把屏建在虚拟设备上，`assist --audio` 时用虚拟设备音频只采该屏应用、手机不出声；需要 API 34+ 与
 `--virtual-camera` 启动的 helper，可与 `--allow-when-locked` 同用，不能与 `--camera back` 同用；`display list` 对这种屏
 返回 `audio:"virtualDevice"`。普通屏也能转发声音，走按应用 uid 的播放采集，手机照常出声。
 `audio-probe` 对两条路线各采集 1..3 秒（默认 3），只返回是否可用、字节数和峰值，不保存声音；只接受正整数屏。
-这两个命令和 `assist --audio` 只在 CLI，MCP 没有对应入口。两条路线都还没在设备上验证，见验收清单第 8 步。
+这两个命令和 `assist --audio` 只在 CLI，MCP 没有对应入口。两条路线已在模拟器上验证，真机还没有，见验收清单第 8 步。
 
 ## 焦点实测与验收证据
 
@@ -317,7 +318,7 @@ CLI 的 AACTL_ADB_PATH 指向实际 adb.exe；Git Bash 先 export MSYS_NO_PATHCO
 `N` 使用 create 返回的编号。按显示的层级是窗口列表，`format=uiautomator-windows-xml`；
 普通层级读取的是活动窗口，虚拟屏有焦点时可能返回虚拟屏内容。凭据锁定拒绝取帧；
 组休眠后必须关闭重建，其上应用内容会销毁。已在主屏运行的应用向虚拟屏启动会整体
-移过去。API33 无法查询显示组唤醒状态，真机/OEM 与 API33/34 兼容性尚未验收。
+移过去。API33 无法查询显示组唤醒状态，真机/OEM 兼容性尚未验收。
 MCP 已提供四个虚拟屏管理工具，以及带 displayId 的截图/层级/语义观察、七类既有动作、判据与视觉工具；
 helper 启停仍只有 CLI，App Bridge 尚无多显示出口。focus 默认 isolated，保护主屏输入，
 但虚拟屏没有输入法且主屏息屏时读不到层级；steal 可息屏挂机，会打断主屏输入法。

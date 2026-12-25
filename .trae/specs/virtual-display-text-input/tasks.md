@@ -10,5 +10,5 @@
 
 ## T2 设备验收
 
-- [ ] 模拟器或授权设备：`bridge open` 后 `assist --display N`，在虚拟屏输入框光标中间输入中文与 emoji，读回内容与光标位置正确。
-- [ ] 同上，密码框回 `mode:"replace"`；没有焦点时回错误且主屏输入框不变。
+- [x] 模拟器或授权设备：`bridge open` 后 `assist --display N`，在虚拟屏输入框光标中间输入中文与 emoji，读回内容与光标位置正确。
+- [x] 同上，密码框回 `mode:"replace"`；没有焦点时回错误且主屏输入框不变。

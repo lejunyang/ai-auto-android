@@ -18,4 +18,4 @@
 
 ## T2 设备验收
 
-- [ ] spec.md「设备验收」第 1-5 步（对应 [验收清单](../../../docs/dd-remote-acceptance.md) 第 7 步），结果与设备指纹写入本目录 `progress.md`；第 1 步息屏结果如实记录，读不到就改文档措辞。
+- [x] spec.md「设备验收」第 1-5 步（对应 [验收清单](../../../docs/dd-remote-acceptance.md) 第 7 步），结果与设备指纹写入本目录 `progress.md`；第 1 步息屏结果如实记录，读不到就改文档措辞。

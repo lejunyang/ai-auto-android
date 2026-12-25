@@ -104,7 +104,7 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 `hello.capabilities` 包含 `virtualDisplay`（API 33+）、`binaryPng:true`、
 `credentialLockGuard:true`、`groupAwakeQuery`（API 34+）、`focusIsolation`（API 34+）、
 `motionInjection:true`、`multiTouch:true`、`h264Stream:true`、`unlockedDisplay`（有伴生设备关联且 API 34+）、
-`audioStream:true`、`virtualAudio`（有伴生设备关联且 API 33+）、`playbackCapture`（API 33+）；`limits` 包含
+`audioStream:true`、`virtualAudio`（有伴生设备关联；shell 只能在 API 34+ 建立所需关联）、`playbackCapture`（API 33+）；`limits` 包含
 `maxMessageBytes`、`maxFrameBytes`、`maxDisplays`、`maxPointers`、`minDimension`、`maxDimension`、
 `minDpi`、`maxDpi`，值与预算表一致。API <33 可调用 `hello` 并得到
 `supported:false`；`display.create` 返回 `UNSUPPORTED_API`。
@@ -132,7 +132,7 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 - 开始前按取帧规则检查凭据锁与显示组唤醒；推流期间每秒复查，锁定或休眠即断流。
 - 每块屏同时只能有一路推流；带虚拟摄像头的屏不支持推流。编码器或 GL 管线起不来时返回 `ENCODER_UNAVAILABLE`。
 - 关闭屏或停止 helper 会先停推流。一路推流占用一个连接名额（共 4 个）。
-- 这条路径尚未在真机或模拟器上验证，见下文验证边界。
+- 这条路径已在 API 35 模拟器上连续推流 240 秒，真机未验证。
 
 摄像头扩展保留协议 v2。`capabilities.virtualCamera` 表示本次启动是否显式启用入口，
 不表示 GPU 或系统服务已经通过实际出流验收；`virtualCameraUser` 返回启动用户用于精确停止清理。
@@ -287,10 +287,10 @@ Round20最小复现及Round24三个完整isolated冷启动均得到真实WINDOWS
 BACK/空屏/重启、息屏取帧/输入及唤醒后层级恢复均通过。对话框只取消不保存，网络列表不变。
 旧搜索基线的失败仍保留在历史记录，未计为成功。MCP stdio在Round26三个冷启动完整通过，两策略均由MCP创建并完成列表/状态/观察/六类动作/关闭；
 helper启停仍只有CLI，20个MCP工具与三道既有风险门边界保持。
-API33/34、真机/OEM仍留待后续任务，不把标志能力字段当成这些平台的实测结论。
+API33/34 模拟器结果见各规格的 `progress.md`；真机/OEM仍留待后续任务，不把标志能力字段当成这些平台的实测结论。
 
-`input.motion` 与 `display.stream` 只有 JVM 纯逻辑测试和对 Android 15 框架 jar 的编译检查，尚未在模拟器或真机上运行；
-`motionInjection`、`h264Stream` 能力位只说明方法存在，不代表注入或 GL 分流已在任何平台实测。
+`input.motion` 已在 API 33 至 35 模拟器上验证，`display.stream` 已在 API 35 模拟器上验证，见
+[assist 虚拟屏进展](../../.trae/specs/assist-virtual-display/progress.md)。能力位只说明方法存在，不代表真机或其它平台已实测。
 
 ### 摄像头待释放状态（BUSY实际触发仍待验）
 
@@ -323,7 +323,7 @@ BUSY实际触发/人工force-stop后同编号恢复、两屏同时shutdown、创
 只有操作员的 `aactl assist --display N --audio` 会打开它，MCP 没有入口；主屏 0 不在 helper 所有屏之列，永不采集。
 
 - 路线 `virtualDevice`：屏须以 `display.create` 的 `audio:"virtualDevice"` 建在虚拟设备上（需要 `--virtual-camera`
-  启动建立的伴生设备关联，API 33+）。经 VirtualDeviceManager 的虚拟音频设备采集，系统把该屏应用的声音交给 helper。
+  启动建立的伴生设备关联，API 34+）。经 VirtualDeviceManager 的虚拟音频设备采集，系统把该屏应用的声音交给 helper。
 - 路线 `playbackCapture`：按该屏各根任务的应用 uid 建播放采集（AudioPolicy + AudioMix，`RULE_MATCH_UID`，
   `ROUTE_FLAG_LOOP_BACK_RENDER`，不开特权采集），手机照常放声；该屏没有应用时返回 `DISPLAY_EMPTY`。
 - 缺省时，建在虚拟设备上的屏用 `virtualDevice`，其它屏用 `playbackCapture`。显式指定的路线不可用时返回
@@ -336,4 +336,4 @@ BUSY实际触发/人工force-stop后同编号恢复、两屏同时shutdown、创
 - 开始时用 `cmd notification post` 在手机上发常驻通知，结束时替换为已停止；通知可被划掉。
 
 `display.audioProbe` 对两条路线各采集 `seconds` 秒，只返回是否可用、读到的字节数、峰值（0..32767）与 uid 数，
-不保存也不转发声音。探针期间同样发通知。两条路线都没有在任何设备上运行过，能力位只说明方法存在。
+不保存也不转发声音。探针期间同样发通知。两条路线已在模拟器上验证，真机没有；能力位只说明方法存在。

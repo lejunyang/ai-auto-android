@@ -10,5 +10,5 @@
 
 ## T2 设备验收
 
-- [ ] API 35 设备可行性：`display start --virtual-camera` 后 `display create --allow-when-locked` 成功，或记录 `UNSUPPORTED_API` 的原因。
-- [ ] 锁屏后该屏仍可点按与取帧，普通屏仍拒绝；通知可见；解锁后 2 秒内该屏关闭、通知改为已关闭。
+- [x] API 35 设备可行性：`display start --virtual-camera` 后 `display create --allow-when-locked` 成功，或记录 `UNSUPPORTED_API` 的原因。
+- [x] 锁屏后该屏仍可点按与取帧，普通屏仍拒绝；通知可见；解锁后 2 秒内该屏关闭、通知改为已关闭。
