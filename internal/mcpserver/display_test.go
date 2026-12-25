@@ -34,6 +34,10 @@ func (f *displayAutomationFake) Observe(_ context.Context, r service.ObserveRequ
 	if r.Kind == "screenshot" {
 		format = "png"
 	}
+	if r.Kind == "semantic" && r.DisplayID != nil {
+		snapshot := &service.DisplaySemanticSnapshot{DisplayID: *r.DisplayID, Windows: []service.SemanticWindow{{Kind: "application", Root: service.SemanticNode{Actions: []string{}, Children: []service.SemanticNode{}}}}, MaxDepth: 64}
+		return service.ObserveResult{Device: r.Device, Kind: r.Kind, Format: "accessibility-windows", Generation: "s1-0123456789abcdef", DisplaySnapshot: snapshot}, f.failure
+	}
 	return service.ObserveResult{Device: r.Device, Kind: r.Kind, Format: format, XML: "<displays/>", Image: []byte("png")}, f.failure
 }
 func (f *displayAutomationFake) ExecuteAction(_ context.Context, r service.ActionRequest) (adb.ActionResult, error) {
@@ -134,7 +138,7 @@ func TestMCPUnsupportedToolsRejectDisplayTarget(t *testing.T) {
 		args["displayId"] = 0
 		callDisplayTool(t, s, name, args, false)
 	}
-	for _, kind := range []string{"semantic", "recordings", "foreground", "apps", "windows", "transientMessages"} {
+	for _, kind := range []string{"recordings", "foreground", "apps", "windows", "transientMessages"} {
 		callDisplayTool(t, s, ToolObserve, map[string]any{"device": "SERIAL", "kind": kind, "displayId": 0}, false)
 	}
 	if f.calls != 0 {
@@ -347,5 +351,28 @@ func TestMCPMissingWindowDumpPreservesRecovery(t *testing.T) {
 		if !strings.Contains(message, `"code":"WINDOWS_UNAVAILABLE"`) || !strings.Contains(message, "Wake") || !strings.Contains(message, "steal") || len(fake.calls) != 5 {
 			t.Fatal(message, fake.calls)
 		}
+	}
+}
+
+// 虚拟屏语义观察：displayId 与 maxDepth 进入服务层，结果带 displaySnapshot 与 s1- 代号；不接受 targetPackage。
+func TestMCPDisplaySemanticObservation(t *testing.T) {
+	f := &displayAutomationFake{}
+	s := connectClient(t, f)
+	r := callDisplayTool(t, s, ToolObserve, map[string]any{"device": "SERIAL", "kind": "semantic", "displayId": 7, "maxDepth": 12}, true)
+	if f.observed.DisplayID == nil || *f.observed.DisplayID != 7 || f.observed.MaxDepth != 12 {
+		t.Fatalf("observed = %+v", f.observed)
+	}
+	out := structuredObject(t, r)
+	if out["format"] != "accessibility-windows" || out["generation"] != "s1-0123456789abcdef" || out["displaySnapshot"] == nil {
+		t.Fatalf("output = %v", out)
+	}
+	calls := f.calls
+	callDisplayTool(t, s, ToolObserve, map[string]any{"device": "SERIAL", "kind": "semantic", "displayId": 7, "targetPackage": "dev.aiauto.fixture"}, false)
+	if f.calls != calls {
+		t.Fatal("targetPackage with displayId reached service")
+	}
+	callDisplayTool(t, s, ToolActionExecute, map[string]any{"device": "SERIAL", "action": "ui.tap", "x": 1, "y": 2, "displayId": 7, "expectGeneration": "s1-0123456789abcdef"}, true)
+	if f.executed.ExpectGeneration != "s1-0123456789abcdef" {
+		t.Fatalf("executed = %+v", f.executed)
 	}
 }

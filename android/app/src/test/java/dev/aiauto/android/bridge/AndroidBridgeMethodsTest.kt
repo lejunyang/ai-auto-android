@@ -9,10 +9,15 @@ import android.content.Context
 import dev.aiauto.android.accessibility.TextInsertion
 import dev.aiauto.android.accessibility.TransientMessage
 import dev.aiauto.android.accessibility.model.AccessibilityCommand
+import dev.aiauto.android.accessibility.model.AccessibilityErrorCode
 import dev.aiauto.android.accessibility.model.AccessibilityResult
 import dev.aiauto.android.accessibility.model.ActionExecution
+import dev.aiauto.android.accessibility.model.ScreenBounds
+import dev.aiauto.android.accessibility.model.UiBounds
 import dev.aiauto.android.accessibility.model.UiNodeSnapshot
+import dev.aiauto.android.accessibility.model.UiNodeState
 import dev.aiauto.android.accessibility.model.UiWindowSnapshot
+import dev.aiauto.android.accessibility.model.WindowKind
 import dev.aiauto.android.automation.recording.AutomationScript
 import dev.aiauto.android.automation.recording.AutomationScriptSummary
 import dev.aiauto.android.automation.recording.RecordedAction
@@ -318,6 +323,121 @@ class AndroidBridgeMethodsTest {
 
         assertEquals(BridgeErrorCode.CAPABILITY_UNAVAILABLE, error.code)
         assertFalse(methods.capabilities().single { it.name == "text.insert" }.available)
+    }
+
+    @Test
+    fun `display snapshot returns windows of the requested display and validates parameters`() {
+        val context = mockk<Context>()
+        every { context.applicationContext } returns context
+        val gateway = DisplayGateway()
+        val methods = AndroidBridgeMethods(
+            context = context,
+            recording = FakeRecordingGateway(),
+            accessibility = gateway,
+        )
+
+        val result = methods.handle(
+            "ui.snapshot",
+            buildJsonObject {
+                put("displayId", 4)
+                put("maxDepth", 2)
+            },
+        )
+
+        assertEquals(listOf(4), gateway.calls)
+        assertEquals(JsonPrimitive(4), result["displayId"])
+        val windows = result["windows"]!!.jsonArray
+        assertEquals(1, windows.size)
+        assertEquals(
+            JsonPrimitive("com.example.notes"),
+            windows[0].jsonObject["root"]!!.jsonObject["packageName"],
+        )
+        assertTrue(methods.capabilities().single { it.name == "ui.snapshot.displayId" }.available)
+
+        val invalid = listOf(
+            buildJsonObject { put("displayId", "4") },
+            buildJsonObject { put("displayId", -1) },
+            buildJsonObject { put("displayId", 4); put("targetPackage", "com.example.notes") },
+            buildJsonObject { put("displayId", 4); put("maxDepth", 0) },
+            buildJsonObject { put("displayId", 4); put("extra", true) },
+        )
+        invalid.forEach { params ->
+            val error = assertThrows(BridgeException::class.java) {
+                methods.handle("ui.snapshot", params)
+            }
+            assertEquals(params.toString(), BridgeErrorCode.INVALID_ARGUMENT, error.code)
+        }
+        assertEquals(1, gateway.calls.size)
+    }
+
+    @Test
+    fun `display snapshot maps a credential lock to a retryable permission error`() {
+        val context = mockk<Context>()
+        every { context.applicationContext } returns context
+        val methods = AndroidBridgeMethods(
+            context = context,
+            recording = FakeRecordingGateway(),
+            accessibility = DisplayGateway(locked = true),
+        )
+
+        val error = assertThrows(BridgeException::class.java) {
+            methods.handle("ui.snapshot", buildJsonObject { put("displayId", 4) })
+        }
+
+        assertEquals(BridgeErrorCode.PERMISSION_DENIED, error.code)
+        assertTrue(error.retryable)
+    }
+
+    private class DisplayGateway(private val locked: Boolean = false) : AccessibilityBridgeGateway {
+        val calls = mutableListOf<Int>()
+
+        override fun isAvailable(): Boolean = true
+
+        override fun snapshot(expectedPackage: String?): AccessibilityResult<UiNodeSnapshot> =
+            error("primary snapshot must not run")
+
+        override fun windows(expectedPackage: String?): AccessibilityResult<List<UiWindowSnapshot>> =
+            error("windows must not run")
+
+        override fun transientMessages(toastsOnly: Boolean): AccessibilityResult<List<TransientMessage>> =
+            error("transientMessages must not run")
+
+        override fun execute(command: AccessibilityCommand): AccessibilityResult<ActionExecution> =
+            error("execute must not run")
+
+        override fun displayWindows(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> {
+            calls += displayId
+            if (locked) {
+                return AccessibilityResult.Failure(
+                    code = AccessibilityErrorCode.DEVICE_LOCKED,
+                    message = "locked",
+                    retryable = true,
+                )
+            }
+            return AccessibilityResult.Success(
+                listOf(
+                    UiWindowSnapshot(
+                        windowId = 7,
+                        kind = WindowKind.APPLICATION,
+                        layer = 1,
+                        active = true,
+                        focused = true,
+                        bounds = ScreenBounds(0, 0, 720, 1280),
+                        root = UiNodeSnapshot(
+                            packageName = "com.example.notes",
+                            className = "android.widget.FrameLayout",
+                            resourceId = null,
+                            text = null,
+                            contentDescription = null,
+                            bounds = UiBounds(0, 0, 720, 1280),
+                            actions = emptySet(),
+                            state = UiNodeState(),
+                            children = emptyList(),
+                        ),
+                    ),
+                ),
+            )
+        }
     }
 
     private class InsertingGateway : AccessibilityBridgeGateway {

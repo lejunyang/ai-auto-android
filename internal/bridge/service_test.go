@@ -530,6 +530,8 @@ type fakeRPCClient struct {
 	opened     SessionOpenResult
 	openErr    error
 	callResult json.RawMessage
+	// results 按方法名给出不同应答，未列出的方法回 callResult。
+	results    map[string]json.RawMessage
 	callErr    error
 	callCount  int
 	lastMethod string
@@ -563,9 +565,13 @@ func (f *fakeRPCClient) Call(
 	if f.callErr != nil {
 		return f.callErr
 	}
+	callResult := f.callResult
+	if byMethod, ok := f.results[method]; ok {
+		callResult = byMethod
+	}
 	switch destination := result.(type) {
 	case *json.RawMessage:
-		*destination = append((*destination)[:0], f.callResult...)
+		*destination = append((*destination)[:0], callResult...)
 	case *SessionCloseResult:
 		destination.Closed = true
 	case *visual.AttestedActionPortResult:

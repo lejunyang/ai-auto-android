@@ -90,12 +90,20 @@ aactl action launch --device SERIAL --display N --package dev.aiauto.fixture --a
 aactl observe hierarchy --device SERIAL --display N --json
 aactl observe screenshot --device SERIAL --display N --output virtual.png --json
 aactl observe hierarchy --device SERIAL --display 0 --json
+aactl observe semantic --device SERIAL --display N --json
 aactl display close --device SERIAL --display N --json
 aactl display stop --device SERIAL --json
 ~~~
 
 **编号 0 明确指向主屏，不要求 helper 运行**。层级发 dump --windows 后只取 display id="0"，
 输入与启动明确带 -d 0 / --display 0。正整数必须归 helper 所有。
+
+`observe semantic --display N` 经 App Bridge 按显示读取该屏的白名单窗口，返回 `format:"accessibility-windows"`、
+按层级从上到下的 `displaySnapshot.windows` 和以 `s1-` 开头的界面代号；需要先 `bridge open`，App 声明
+`ui.snapshot.displayId`。不接受 `--package`，白名单由 App 设置决定；没有窗口回可重试的 `CAPABILITY_UNAVAILABLE`
+（消息 `No accessibility window is visible on the requested display`），都不在白名单回 `PERMISSION_DENIED`，凭据锁定时一律拒绝（包括 `--allow-when-locked` 的屏）。动作带 `s1-` 代号时
+重读同一屏的语义快照核对，`h1-` 仍重读层级，两种代号不互相比较。主屏息屏时 isolated 屏能否读到尚未在设备上验证，
+见[验收清单](dd-remote-acceptance.md)第 7 步。
 
 不带目标显示的旧 argv 逐字保持，普通 hierarchy 读的是**活动窗口**，可能是虚拟屏，
 不能据此认定主屏内容。无显示编号的缺文件错误仍是历史问题，未在本次修复。
@@ -115,7 +123,7 @@ MCP 总工具数为 20。本规格增加的四个管理工具走独立风险门�
 管理输入 schema 均为 additionalProperties:false。MCP 无 helper 启停、部署、任意 shell、
 原始标志或 socket/path 参数；未运行时返回 DISPLAYD_NOT_RUNNING，提示操作员先 display start。
 
-android_observe 仅 screenshot、hierarchy 接受可选 displayId，0 明确主屏，正整数先验归属。
+android_observe 的 screenshot、hierarchy、semantic 接受可选 displayId，0 明确主屏，正整数先验归属。
 层级结果带 displayId、format、xml、sizeBytes、sha256；截图返回 PNG image content 与元数据。
 android_action_execute 的以下六类既有动作接受同名 displayId，依据是 service 的目标路由与
 既有模型白名单的交集；没有扩大动作面：
@@ -197,6 +205,21 @@ aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --allow
 - 不能与 `--camera back` 同用。`display list` 每屏返回 `whenLocked`：`allow` 或 `pause`。
 
 这一能力还没有在任何设备上验证，见[设备验收清单](dd-remote-acceptance.md)第 6 步。
+
+### 声音屏与声音探针（操作员显式开启）
+
+```bash
+aactl display start --device SERIAL --virtual-camera --json
+aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --virtual-audio --json
+aactl display audio-probe --device SERIAL --display N --seconds 3 --json
+aactl assist --device SERIAL --display N --audio
+```
+
+`--virtual-audio` 把屏建在虚拟设备上，`assist --audio` 时用虚拟设备音频只采该屏应用、手机不出声；需要 API 33+ 与
+`--virtual-camera` 启动的 helper，可与 `--allow-when-locked` 同用，不能与 `--camera back` 同用；`display list` 对这种屏
+返回 `audio:"virtualDevice"`。普通屏也能转发声音，走按应用 uid 的播放采集，手机照常出声。
+`audio-probe` 对两条路线各采集 1..3 秒（默认 3），只返回是否可用、字节数和峰值，不保存声音；只接受正整数屏。
+这两个命令和 `assist --audio` 只在 CLI，MCP 没有对应入口。两条路线都还没在设备上验证，见验收清单第 8 步。
 
 ## 焦点实测与验收证据
 

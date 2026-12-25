@@ -227,6 +227,8 @@ type ObserveResult struct {
 	Generation string            `json:"generation,omitempty"`
 	Image      []byte            `json:"-"`
 	Snapshot   *SemanticSnapshot `json:"snapshot,omitempty"`
+	// DisplaySnapshot 是虚拟屏（带 displayId）的语义快照，按窗口给出；主屏快照仍用 Snapshot。
+	DisplaySnapshot *DisplaySemanticSnapshot `json:"displaySnapshot,omitempty"`
 }
 
 // SemanticSnapshot 保存有深度上限的无障碍节点树。
@@ -768,9 +770,17 @@ func unavailable(capability string) error {
 // checkGeneration 重新读取动作目标显示的层级，与调用方观察时的界面代号比对；不同则拒绝执行。
 func (s *Service) checkGeneration(ctx context.Context, request ActionRequest) error {
 	if !adb.ValidGeneration(request.ExpectGeneration) {
-		return apperr.New(apperr.CodeInvalidArgument, "expectGeneration must be a generation returned by observe hierarchy.", false, map[string]any{"field": "expectGeneration"})
+		return apperr.New(apperr.CodeInvalidArgument, "expectGeneration must be a generation returned by observe hierarchy or display semantic.", false, map[string]any{"field": "expectGeneration"})
 	}
-	current, err := s.Observe(ctx, ObserveRequest{Device: request.Device, DisplayID: request.DisplayID, Kind: ObserveHierarchy})
+	// 代号来自哪种观察就重读哪种：层级与语义快照的代号算法不同，不能互相比较。
+	kind := ObserveHierarchy
+	if isSemanticGeneration(request.ExpectGeneration) {
+		if request.DisplayID == nil {
+			return apperr.New(apperr.CodeInvalidArgument, "A semantic generation binds a display; pass the displayId it was observed on.", false, map[string]any{"field": "displayId"})
+		}
+		kind = ObserveSemantic
+	}
+	current, err := s.Observe(ctx, ObserveRequest{Device: request.Device, DisplayID: request.DisplayID, Kind: kind})
 	if err != nil {
 		return err
 	}

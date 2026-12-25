@@ -32,6 +32,8 @@ type viewer struct {
 	closed     bool
 	touch      *touch
 	wheel      *wheel
+	// audioOn 表示该查看者点开了声音，只有它会收到 Opus 帧。
+	audioOn bool
 }
 
 type hub struct {
@@ -47,6 +49,8 @@ type hub struct {
 	unicode TextBridge
 	stderr  io.Writer
 	logMu   sync.Mutex
+	// audio 非空表示操作员用 --audio 开启了虚拟屏声音转发。
+	audio audioOpener
 
 	mu                              sync.Mutex
 	viewers                         map[*viewer]bool
@@ -61,6 +65,10 @@ type hub struct {
 	lastJPEG                        []byte
 	lastJPEGHash                    string
 	stream                          message
+	// audioState 是最近一次广播的声音状态，audioConfig 是当前流的 Opus 配置帧，新打开声音的查看者先收到它们。
+	audioState  message
+	audioConfig []byte
+	audioWake   chan struct{}
 
 	inputs           []queuedInput
 	inputWake        chan struct{}
@@ -73,7 +81,8 @@ func newHub(ctx context.Context, options Options, client *adb.Client, device dev
 		source:  primarySource{client: client, serial: options.Serial},
 		viewers: make(map[*viewer]bool), screenValid: true, codecs: append([]string(nil), options.codecs...),
 		jpegWake: make(chan struct{}, 1), videoWake: make(chan struct{}, 1), keyRequest: make(chan struct{}, 1),
-		inputWake: make(chan struct{}, 1),
+		inputWake: make(chan struct{}, 1), audioWake: make(chan struct{}, 1),
+		audioState: message{"type": "audio", "state": "connecting"},
 	}
 }
 
@@ -88,6 +97,7 @@ func (h *hub) start() {
 	h.workers.Go(h.runJPEG)
 	h.workers.Go(h.runVideo)
 	h.workers.Go(h.runInputs)
+	h.workers.Go(h.runAudio)
 }
 
 func (h *hub) shutdown() {
@@ -214,6 +224,7 @@ func (h *hub) leave(v *viewer) {
 	v.stop()
 	h.clearInputs(v)
 	delete(h.viewers, v)
+	notify(h.audioWake)
 	if h.holder == v {
 		h.holder = nil
 	}

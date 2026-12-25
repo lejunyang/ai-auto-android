@@ -79,6 +79,8 @@ JSON 字符串接受标准转义。
 | `display.capture`, `displayId:int` | `displayId:int`, `width:int`, `height:int`, `format:"png"`, `bytes:int`，随后是恰好 `bytes` 字节 PNG |
 | `input.motion`, `displayId:int`, `action:"down"|"move"|"up"|"cancel"`, `x:int`, `y:int`，可选 `pointerId:0..9` | `displayId:int`, `action:string`, `pointerId:int`, `injected:bool`, `pointers:int` |
 | `display.stream`, `displayId:int`, `bitRate:int` | `displayId:int`, `width:int`, `height:int`, `codec:"h264"`, `format:"annexb"`，随后连接持续输出 H.264 Annex B 字节流 |
+| `display.audio`, `displayId:int`，可选 `route:"virtualDevice"|"playbackCapture"` | `displayId:int`, `codec:"opus"`, `sampleRate:48000`, `channels:2`, `route:string`, `packet:"aad-audio-packet/1"`，随后连接持续输出声音包 |
+| `display.audioProbe`, `displayId:int`, `seconds:1..3` | `displayId:int`, `seconds:int`, `routes:[{route, available, bytes, peak, apps}` 或 `{route, available:false, code, message}]` |
 | `status` | `credentialLocked:bool`、`displays:[{displayId,width,height,dpi,focus,focusIsolated,state,displayGroupId,groupAwake}]`、`keepAwakeIntervalMs:2000`、`lastActivityUptimeMs:int`、`keepAwakeError:string|null` |
 | `shutdown` | `stopped:true` |
 
@@ -101,7 +103,8 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
 
 `hello.capabilities` 包含 `virtualDisplay`（API 33+）、`binaryPng:true`、
 `credentialLockGuard:true`、`groupAwakeQuery`（API 34+）、`focusIsolation`（API 34+）、
-`motionInjection:true`、`multiTouch:true`、`h264Stream:true`、`unlockedDisplay`（有伴生设备关联且 API 34+）；`limits` 包含
+`motionInjection:true`、`multiTouch:true`、`h264Stream:true`、`unlockedDisplay`（有伴生设备关联且 API 34+）、
+`audioStream:true`、`virtualAudio`（有伴生设备关联且 API 33+）、`playbackCapture`（API 33+）；`limits` 包含
 `maxMessageBytes`、`maxFrameBytes`、`maxDisplays`、`maxPointers`、`minDimension`、`maxDimension`、
 `minDpi`、`maxDpi`，值与预算表一致。API <33 可调用 `hello` 并得到
 `supported:false`；`display.create` 返回 `UNSUPPORTED_API`。
@@ -310,3 +313,24 @@ BUSY实际触发/人工force-stop后同编号恢复、两屏同时shutdown、创
 升级需同时部署本轮CLI与helper，只有更新CLI不能改变旧helper的拆除顺序。
 旧helper仍出流时不要直接stop/kill来升级；先由操作员让应用正常释放相机并确认流为空，
 再停止并替换制品。无法确认空流或系统已卡死时停止操作，由负责人处理/重启，不自动终止进程。
+
+## 声音转发（display.audio）
+
+`display.audio` 与 `display.stream` 一样是长连接，把一块虚拟屏上应用的声音编码成 Opus（48kHz 双声道，96kbps）发给电脑。
+只有操作员的 `aactl assist --display N --audio` 会打开它，MCP 没有入口；主屏 0 不在 helper 所有屏之列，永不采集。
+
+- 路线 `virtualDevice`：屏须以 `display.create` 的 `audio:"virtualDevice"` 建在虚拟设备上（需要 `--virtual-camera`
+  启动建立的伴生设备关联，API 33+）。经 VirtualDeviceManager 的虚拟音频设备采集，系统把该屏应用的声音交给 helper。
+- 路线 `playbackCapture`：按该屏各根任务的应用 uid 建播放采集（AudioPolicy + AudioMix，`RULE_MATCH_UID`，
+  `ROUTE_FLAG_LOOP_BACK_RENDER`，不开特权采集），手机照常放声；该屏没有应用时返回 `DISPLAY_EMPTY`。
+- 缺省时，建在虚拟设备上的屏用 `virtualDevice`，其它屏用 `playbackCapture`。显式指定的路线不可用时返回
+  `UNSUPPORTED_API`，不改用另一条，也没有整机混音路线。系统接口失败返回 `AUDIO_UNAVAILABLE`，消息里带 API 级别与异常类名。
+- 包格式：`[u8 类型][u32 长度][u64 微秒时间戳][负载]`，大端，负载不超过 16384 字节。类型 1 是编码器配置（OpusHead），
+  2 是 Opus 包，3 是结束包，负载为原因：`displayGone`、`locked`、`appsChanged`（该屏应用变了，playbackCapture 需要按新 uid 重建）、
+  `captureFailed`。客户端关闭连接即停止，不发结束包。
+- 每秒复查一次：屏被关闭、凭据锁定（`whenLocked:"allow"` 的屏除外）、该屏应用变化都会结束。每屏同时只能有一路声音，
+  带虚拟摄像头的屏不支持。
+- 开始时用 `cmd notification post` 在手机上发常驻通知，结束时替换为已停止；通知可被划掉。
+
+`display.audioProbe` 对两条路线各采集 `seconds` 秒，只返回是否可用、读到的字节数、峰值（0..32767）与 uid 数，
+不保存也不转发声音。探针期间同样发通知。两条路线都没有在任何设备上运行过，能力位只说明方法存在。

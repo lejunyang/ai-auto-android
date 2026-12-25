@@ -524,3 +524,58 @@ func newRequestID() (string, error) {
 	}
 	return value, nil
 }
+
+// DisplaySnapshot 读取 displayID 指定显示上白名单窗口的语义快照。
+//
+// 先用 device.info 确认 App 声明了 ui.snapshot.displayId：旧 App 会把未知的 displayId 参数当作
+// 参数错误拒绝，提前探测才能把它报成「能力缺失、请更新 App」，而不是让调用方去猜参数哪里写错了。
+// 永不退回主屏快照。
+func (s *Service) DisplaySnapshot(
+	ctx context.Context,
+	device string,
+	displayID int,
+	maxDepth int,
+) (json.RawMessage, error) {
+	if displayID < 0 {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "Display id must not be negative.", false, map[string]any{"field": "displayId"})
+	}
+	if maxDepth < 1 || maxDepth > 100 {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "maxDepth must be between 1 and 100.", false, map[string]any{"field": "maxDepth"})
+	}
+	available, err := s.capabilityAvailable(ctx, device, "ui.snapshot.displayId")
+	if err != nil {
+		return nil, err
+	}
+	if !available {
+		return nil, apperr.New(
+			apperr.CodeCapabilityMissing,
+			"The Android app cannot read a given display; update it and enable its accessibility service.",
+			false,
+			map[string]any{"capability": "ui.snapshot.displayId"},
+		)
+	}
+	return s.call(ctx, device, "ui.snapshot", map[string]any{"displayId": displayID, "maxDepth": maxDepth})
+}
+
+// capabilityAvailable 读取 device.info 中指定能力的 available 标志；没有该能力视为不可用。
+func (s *Service) capabilityAvailable(ctx context.Context, device, name string) (bool, error) {
+	raw, err := s.Info(ctx, device)
+	if err != nil {
+		return false, err
+	}
+	var info struct {
+		Capabilities []struct {
+			Name      string `json:"name"`
+			Available bool   `json:"available"`
+		} `json:"capabilities"`
+	}
+	if json.Unmarshal(raw, &info) != nil {
+		return false, apperr.New(apperr.CodeProtocol, "The bridge returned unreadable device info.", false, nil)
+	}
+	for _, capability := range info.Capabilities {
+		if capability.Name == name {
+			return capability.Available, nil
+		}
+	}
+	return false, nil
+}

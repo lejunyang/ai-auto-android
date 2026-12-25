@@ -13,7 +13,8 @@ import (
 )
 
 // generationPattern 是 HierarchyGeneration 的输出格式，调用方回传时先按它校验。
-var generationPattern = regexp.MustCompile(`^h1-[0-9a-f]{16}$`)
+// h1- 来自层级快照（本文件），s1- 来自虚拟屏语义快照（internal/service/semantic_display.go）。
+var generationPattern = regexp.MustCompile(`^(h1|s1)-[0-9a-f]{16}$`)
 
 // generationAttributes 只取决定落点与语义的属性；focused、scrollable 偏移等易抖动的字段不参与，
 // 否则光标闪烁或焦点切换都会让代号失效。
@@ -77,7 +78,7 @@ func HierarchyGeneration(document string) (string, error) {
 	return "h1-" + hex.EncodeToString(hash.Sum(nil))[:16], nil
 }
 
-// ValidGeneration 判断字符串是否是 HierarchyGeneration 的输出格式。
+// ValidGeneration 判断字符串是否是层级（h1-）或语义快照（s1-）界面代号的格式。
 func ValidGeneration(value string) bool {
 	return generationPattern.MatchString(value)
 }

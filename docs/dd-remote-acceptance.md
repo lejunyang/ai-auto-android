@@ -1,6 +1,6 @@
 # DD-Remote 改进项设备验收清单
 
-本清单用于在真机或模拟器上验收 `feat/dd-remote-improvements` 分支的六项改动。这些改动目前只有单元测试和 CI 构建，
+本清单用于在真机或模拟器上验收参考 DD-Remote 的各项改动。这些改动目前只有单元测试和 CI 构建，
 没有在任何设备上跑过；每一步通过后，在对应规格的设备验收项上打勾，并附上设备型号、Android 版本和命令输出。
 
 ## 0. 准备
@@ -74,7 +74,60 @@
 6. 解锁手机，等 3 秒后执行 `./bin/aactl display list --device SERIAL --json`。通过：锁屏挂机屏已不在列表里，通知变成“已关闭”。
 7. 检查 MCP：在 MCP 客户端调用建屏工具时带上 `whenLocked`。通过：请求被拒绝。
 
-## 7. 收尾与回报
+## 7. 虚拟屏语义快照（P7）
+
+需要第 4 步的 Bridge 会话（`bridge open`）和装好的夹具，夹具 `dev.aiauto.fixture` 已在 App 的允许列表里。
+本步先回答一个没人知道答案的问题：主屏息屏时，App 的无障碍服务还能不能读到 isolated 虚拟屏。
+
+1. 新建一块默认（isolated）屏并启动夹具，执行 `./bin/aactl observe semantic --device SERIAL --display N --json`。
+   通过：`format` 为 `accessibility-windows`，`displaySnapshot.windows` 里有包名 `dev.aiauto.fixture` 的窗口，
+   节点文字与夹具界面一致；`generation` 以 `s1-` 开头。
+2. 同一屏执行 `./bin/aactl observe hierarchy --device SERIAL --display N --json`。通过：两者里可见按钮的文字和 bounds 一致。
+3. 息屏可行性：执行 `adb -s SERIAL shell input keyevent KEYCODE_SLEEP`（手机不要设锁屏密码，或先关掉），等 3 秒后重复第 1 步。
+   - 成功：记为「isolated 息屏可读」。
+   - 返回 `CAPABILITY_UNAVAILABLE`，消息为 `No accessibility window is visible on the requested display`：
+     记为「isolated 息屏不可读」，这不是故障，记下完整输出即可。
+   然后用 `--focus steal` 新建一块屏做同样的息屏测试作对照，并 `adb -s SERIAL shell input keyevent KEYCODE_WAKEUP` 唤醒。
+4. 代号绑定：拿第 1 步的 `generation` 执行
+   `./bin/aactl action tap --device SERIAL --display N --x X --y Y --expect-generation S1代号 --json`，X、Y 取一个按钮的中心。
+   通过：界面不变时执行；在夹具里切页后再用同一代号执行，返回 `OBSERVATION_STALE` 且设备上没有点按。
+5. 设锁屏密码并锁定后重复第 1 步。通过：返回 `PERMISSION_DENIED`，消息说设备已锁定；解锁后恢复。
+6. 在 App 里关掉无障碍服务后重复第 1 步。通过：返回 `CAPABILITY_UNAVAILABLE`，不会返回主屏的内容。
+7. MCP：调用 `android_observe`，参数 `{"device":"SERIAL","kind":"semantic","displayId":N}`。通过：结果与第 1 步相同；
+   同时带 `targetPackage` 时被拒绝。
+
+失败时发回：失败那一步的完整命令输出、`./bin/aactl bridge info --device SERIAL --json` 的输出（看 `ui.snapshot.displayId`
+能力是否为 true）、设备型号与 Android 版本，以及第 3 步记下的是可读还是不可读。
+
+## 8. 虚拟屏声音转发（P11，先跑探针）
+
+需要 Android 13（API 33）及以上；第 1 至 3 小步建议用 Android 14 或 15 的设备。手机上准备一个会出声的应用
+（例如浏览器里播一段视频，或音乐应用），下文的“出声应用”指它。整步不要在主屏上播放私人内容，探针会如实报告读到的电平。
+
+1. 停掉现有 helper，用 `./bin/aactl display start --device SERIAL --virtual-camera --json` 重新启动，
+   再执行 `./bin/aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --virtual-audio --json`。
+   - 成功：返回的 `audio` 为 `virtualDevice`。记下编号 A。
+   - 返回 `UNSUPPORTED_API`：记下完整输出，这台设备不支持虚拟设备音频，后面只测普通屏。
+2. 另建一块普通屏，记下编号 B。在 A 和 B 上各启动出声应用并开始播放：
+   `./bin/aactl action launch --device SERIAL --display A --package 包名 --json`（B 同理）。
+3. 探针：分别执行 `./bin/aactl display audio-probe --device SERIAL --display A --json` 和 `--display B`。
+   每条路线记下 `available`、`peak`、`code`、`message`。
+   - 通过：A 的 `virtualDevice` 可用且 `peak` 大于 0；B 的 `playbackCapture` 可用且 `peak` 大于 0。
+   - 探针期间手机通知栏出现 “aactl virtual display audio” 的通知，结束后变成 stopped。
+   - 人在手机旁听：A 播放时手机扬声器应该没声音，B 播放时手机照常出声。
+4. 主屏不串音：让出声应用只在主屏播放（虚拟屏上不播），对 B 再跑一次探针。通过：`peak` 为 0 或接近 0。
+5. 浏览器收听：`./bin/aactl assist --device SERIAL --display A --audio`，打开公告里的 `url`，点右上角“声音关”。
+   通过：按钮变“声音开”，几秒内听到 A 上应用的声音；手机有通知。关掉按钮 30 秒后，手机通知变成 stopped。B 同样测一次。
+6. 停止条件：声音开着时，在另一个终端关掉该屏（`display close`），通过：浏览器提示声音已停止。设锁屏密码后对普通屏测一次锁屏，
+   通过：锁定后声音停止，解锁后声音开着时会自动恢复。
+7. 入口检查：`./bin/aactl assist --device SERIAL --audio`（不带 `--display`）应报 `INVALID_ARGUMENT`；
+   MCP 客户端的工具列表里没有任何声音相关工具或参数。
+
+失败时发回：两次探针的完整 JSON、`./bin/aactl display list --device SERIAL --json` 的输出、
+`adb -s SERIAL shell cat /data/local/tmp/aactl-displayd.log` 里含 `audio` 的几行、设备型号与 Android 版本，
+以及第 3 步里手机扬声器有没有声音。探针结果决定以后默认走哪条路线。
+
+## 9. 收尾与回报
 
 ```bash
 ./bin/aactl bridge close --device SERIAL --json

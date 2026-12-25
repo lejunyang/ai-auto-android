@@ -56,6 +56,17 @@ func observeSchema() json.RawMessage {
 			},
 			{
 				"type":"object",
+				"required":["device","kind","displayId"],
+				"properties":{
+					"device":` + deviceSchema() + `,
+					"displayId":` + displayIDSchema() + `,
+					"kind":{"const":"semantic"},
+					"maxDepth":{"type":"integer","minimum":1,"maximum":100}
+				},
+				"additionalProperties":false
+			},
+			{
+				"type":"object",
 				"required":["device","kind"],
 				"properties":{
 					"device":` + deviceSchema() + `,
@@ -397,12 +408,13 @@ func observeOutputSchema() json.RawMessage {
 			"device":` + deviceSchema() + `,
 			"displayId":` + displayIDSchema() + `,
 			"kind":{"enum":["screenshot","hierarchy","semantic","recordings","foreground","apps","windows","transientMessages"]},
-			"format":{"enum":["png","uiautomator-xml","uiautomator-windows-xml","accessibility-tree","recording-list","foreground","app-list","window-list","transient-message-list"]},
+			"format":{"enum":["png","uiautomator-xml","uiautomator-windows-xml","accessibility-tree","accessibility-windows","recording-list","foreground","app-list","window-list","transient-message-list"]},
 			"sizeBytes":{"type":"integer","minimum":1},
 			"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
 			"generation":` + generationSchema() + `,
 			"xml":{"type":"string"},
 			"snapshot":{"$ref":"#/$defs/snapshot"},
+			"displaySnapshot":{"$ref":"#/$defs/displaySnapshot"},
 			"recordings":{"type":"array","items":{"$ref":"#/$defs/recording"}},
 			"count":{"type":"integer","minimum":0},
 			"foreground":{"$ref":"#/$defs/foreground"},
@@ -414,6 +426,32 @@ func observeOutputSchema() json.RawMessage {
 		},
 		"additionalProperties":false,
 		"$defs":{
+			"displaySnapshot":{
+				"type":"object",
+				"required":["displayId","windows","maxDepth"],
+				"properties":{
+					"displayId":{"type":"integer","minimum":0},
+					"maxDepth":{"type":"integer","minimum":1,"maximum":100},
+					"windows":{
+						"type":"array",
+						"items":{
+							"type":"object",
+							"required":["windowId","kind","layer","active","focused","bounds","root"],
+							"properties":{
+								"windowId":{"type":"integer"},
+								"kind":{"type":"string"},
+								"layer":{"type":"integer"},
+								"active":{"type":"boolean"},
+								"focused":{"type":"boolean"},
+								"bounds":{"type":"object"},
+								"root":{"$ref":"#/$defs/node"}
+							},
+							"additionalProperties":false
+						}
+					}
+				},
+				"additionalProperties":false
+			},
 			"snapshot":{
 				"type":"object",
 				"required":["root","maxDepth"],
@@ -688,5 +726,5 @@ func scrollUntilSchema() json.RawMessage {
 
 // generationSchema 是层级观察返回、动作回传的界面代号格式。
 func generationSchema() string {
-	return `{"type":"string","pattern":"^h1-[0-9a-f]{16}$"}`
+	return `{"type":"string","pattern":"^(h1|s1)-[0-9a-f]{16}$"}`
 }

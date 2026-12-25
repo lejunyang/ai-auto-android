@@ -5,6 +5,7 @@ package dev.aiauto.android.accessibility
  */
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.content.SharedPreferences
 import android.os.Build
 import android.view.accessibility.AccessibilityEvent
@@ -23,6 +24,8 @@ import dev.aiauto.android.accessibility.model.UiWindowSnapshot
 import dev.aiauto.android.accessibility.selector.SelectorMatcher
 import dev.aiauto.android.accessibility.settings.AccessibilitySettingsRepository
 import dev.aiauto.android.accessibility.snapshot.AccessibilitySnapshotter
+import dev.aiauto.android.accessibility.snapshot.WindowSnapshotter
+import dev.aiauto.android.accessibility.snapshot.selectDisplayWindows
 import dev.aiauto.android.accessibility.snapshot.recycleSafely
 import dev.aiauto.android.automation.recording.RecordingRuntime
 import dev.aiauto.android.automation.session.AutomationSessionRuntime
@@ -181,6 +184,30 @@ class AiAutomationAccessibilityService :
         }
     }
 
+    /**
+     * 指定显示上白名单窗口的快照，供虚拟屏语义快照使用。
+     *
+     * 凭据锁定时一律拒绝，包括操作员允许锁屏运行的虚拟屏：保持「锁屏即暂停」的既有边界，
+     * 锁屏挂机只用取帧与坐标输入。
+     */
+    internal fun displayWindowSnapshots(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard?.isDeviceLocked == true) {
+            return AccessibilityResult.Failure(
+                code = AccessibilityErrorCode.DEVICE_LOCKED,
+                message = "The device is credential-locked; unlock it before reading the display",
+                retryable = true,
+            )
+        }
+        return when (val ready = backend.targetPackagesIfReady()) {
+            is AccessibilityResult.Failure -> ready
+            is AccessibilityResult.Success -> selectDisplayWindows(
+                WindowSnapshotter(AccessibilitySnapshotter()).snapshotDisplayWindows(this, displayId),
+                ready.value,
+            )
+        }
+    }
+
     /** 在指定显示的焦点输入框光标处插入文本；披露与目标包未就绪时拒绝。 */
     internal fun insertText(displayId: Int, text: String): AccessibilityResult<TextInsertion> =
         when (val ready = backend.targetPackagesIfReady()) {
@@ -287,6 +314,10 @@ object AccessibilityRuntime {
         expectedPackage: String? = null,
     ): AccessibilityResult<List<UiWindowSnapshot>> =
         service?.windowSnapshots(expectedPackage) ?: serviceDisabled()
+
+    /** 指定显示上白名单窗口的快照，凭据锁定时拒绝。 */
+    fun displayWindowSnapshots(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> =
+        service?.displayWindowSnapshots(displayId) ?: serviceDisabled()
 
     /** 在指定显示的焦点输入框光标处插入文本，读不到原文时整框替换。 */
     fun insertText(displayId: Int, text: String): AccessibilityResult<TextInsertion> =

@@ -32,6 +32,26 @@ Bridge 插入该屏焦点输入框的光标处（有选中则替换选中），A
 
 `--codecs` 限定查看者通过 `hello` 能协商到的编码。即使指定 `--codecs h264`，尚未发送 `hello` 的查看者也使用 JPEG。H.264 失效时，会话启用 JPEG，并通知当前 H.264 查看者切换。
 
+## 虚拟屏声音（--audio）
+
+```bash
+aactl assist --device SERIAL --display N --audio
+```
+
+`--audio` 把虚拟屏 N 上应用的声音转发到浏览器，只能和 `--display N`（N>0）同用；主屏声音从不采集。helper 没有声音能力时
+assist 直接报错退出，不会静默忽略这个参数。MCP 没有任何声音入口，AI 打不开它。
+
+- 查看页右上角有“声音关/声音开”开关，默认关，只有点开的查看者才收到声音（只读查看者也可以听）。没人打开声音时不采集；
+  最后一个打开声音的查看者关掉或离开 30 秒后停止采集。
+- 采集期间手机通知栏显示“电脑正在接收虚拟屏 N 的声音”（英文），停止后改为已停止。声音只实时转发，不写文件，
+  不进录制回放与失败产物。
+- 屏用 `display create --virtual-audio` 建在虚拟设备上时走虚拟设备音频：只采该屏应用，手机不出声；需要 helper 以
+  `--virtual-camera` 启动。其它屏按该屏应用的 uid 采集，手机照常出声，该屏换了应用时自动重连。
+  应用声明不允许被采集时由系统排除。
+- 浏览器用 WebCodecs 的 `AudioDecoder` 解 Opus，需要 HTTPS 或 localhost；不支持时开关置灰。声音与画面不做精确同步。
+- 两条采集路线都还没在设备上验证，先用 `aactl display audio-probe --device SERIAL --display N` 看哪条可用，
+  见[验收清单](dd-remote-acceptance.md)第 8 步。
+
 ## 安全与使用限制
 
 - 只监听回环地址，查看页和 WebSocket 都要求随机 token。把带 token 的 URL 当成会话凭据，避免写入日志或公开链接。
@@ -131,6 +151,12 @@ new WebSocket(new URL(`ws?token=${encodeURIComponent(token)}`, location.href.rep
 h264 关键帧的负载是 SPS + PPS + IDR（都带起始码），其它帧是一个非 IDR 访问单元。
 画面不变时不发任何帧。读的一方遇到不认识的编码就跳过。
 
+编码号 4 是 Opus 声音（只在 `device.audio` 为 true 且查看者发过 `{"type":"audio","on":true}` 后出现）：宽高为 0，
+第 2 字节为 1 表示这是编码器配置（OpusHead，用作 `AudioDecoder` 的 `description`），时间戳是 helper 给的毫秒。
+声音状态用文本消息 `{"type":"audio","state":"connecting"|"on"|"stopped"|"unavailable", ...}` 通知：`on` 带 `route`、
+`codec:"opus"`、`sampleRate`、`channels`；`stopped` 带 `reason`（`idle`、`appsChanged`、`locked`、`displayGone`、`captureFailed`）；
+`unavailable` 带 `message`，服务端 10 秒后重试。
+
 ### 4. WebSocket：查看页 → 服务端（都是文本 JSON）
 
 不涉及操作的两条（宿主对只读查看者只放行这两条，字段不能多）：
@@ -138,6 +164,7 @@ h264 关键帧的负载是 SPS + PPS + IDR（都带起始码），其它帧是�
 - `{"type":"hello","accept":["h264","jpeg"]}`：按偏好列出能画的编码；服务端取第一个它也
   提供的，回 `mode`。之后再发一次 hello 可以切换。都不提供时回 `error` 并保持原模式。
 - `{"type":"keyframe"}`：解码出错后要一个能独立解码的帧。
+- `{"type":"audio","on":true|false}`：打开或关掉声音，只读查看者也可以发；会话没开 `--audio` 时回 `error`。
 
 操作权：
 

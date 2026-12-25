@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** 功能用途：封装固定的 Android 框架调用，管理虚拟屏所有权、锁定边界和取帧生命周期。 */
 final class AndroidBackend implements AutoCloseable {
@@ -140,7 +141,10 @@ final class AndroidBackend implements AutoCloseable {
                             "groupAwakeQuery", Build.VERSION.SDK_INT >= 34,
                             "focusIsolation", Build.VERSION.SDK_INT >= 34,
                             "virtualCamera", cameraAssociation > 0, "motionInjection", true, "multiTouch", true, "h264Stream", true,
-                            "unlockedDisplay", cameraAssociation > 0 && Build.VERSION.SDK_INT >= 34),
+                            "unlockedDisplay", cameraAssociation > 0 && Build.VERSION.SDK_INT >= 34,
+                            // 声音转发：方法存在即 audioStream；两条路线各自的前提单独声明，是否真的可用以探针为准。
+                            "audioStream", true, "virtualAudio", cameraAssociation > 0 && Build.VERSION.SDK_INT >= 33,
+                            "playbackCapture", Build.VERSION.SDK_INT >= 33),
                     "limits", Protocol.fields("maxMessageBytes", Policy.MAX_MESSAGE_BYTES,
                             "maxFrameBytes", Policy.MAX_FRAME_BYTES, "maxDisplays", Policy.MAX_DISPLAYS, "maxPointers", MotionPolicy.MAX_POINTERS,
                             "minDimension", 128, "maxDimension", 2048, "minDpi", 72, "maxDpi", 640));
@@ -151,10 +155,19 @@ final class AndroidBackend implements AutoCloseable {
                 initialize();
                 Screen screen = new Screen(request.width(), request.height(), request.dpi(), request.focus());
                 try {
+                    if (request.virtualAudio()) AudioRules.requireVirtualDevice(cameraAssociation > 0, Build.VERSION.SDK_INT);
                     if (request.allowWhenLocked()) {
                         screen.unlocked = new UnlockedDisplayBackend();
                         screen.display = screen.unlocked.create(cameraContext(), cameraAssociation, screen.width,
                                 screen.height, screen.dpi, screen.reader.getSurface(), flags);
+                        screen.whenLockedAllow = true;
+                        screen.virtualAudio = request.virtualAudio();
+                    } else if (request.virtualAudio()) {
+                        // 只为声音建在虚拟设备上，锁状态保持默认（锁屏即停）。
+                        screen.unlocked = new UnlockedDisplayBackend();
+                        screen.display = screen.unlocked.create(cameraContext(), cameraAssociation, screen.width,
+                                screen.height, screen.dpi, screen.reader.getSurface(), flags, false);
+                        screen.virtualAudio = true;
                     } else if (request.camera().isEmpty()) {
                         screen.display = displays.createVirtualDisplay("aactl-displayd", screen.width, screen.height,
                                 screen.dpi, screen.reader.getSurface(), flags);
@@ -179,7 +192,7 @@ final class AndroidBackend implements AutoCloseable {
                     if (screen.camera != null) screen.actualFlags = screen.display.getDisplay().getFlags();
                     screens.put(id, screen);
                     motionSizes.put(id, new int[] {screen.width, screen.height});
-                    if (screen.unlocked != null) {
+                    if (screen.whenLockedAllow) {
                         screen.watch = new UnlockPolicy.Watch();
                         unlockedIds.add(id);
                         notifyUnlocked(id, true);
@@ -259,6 +272,10 @@ final class AndroidBackend implements AutoCloseable {
                     }
                 });
             }
+            case "display.audio" -> {
+                return audio(request);
+            }
+            case "display.audioProbe" -> result = audioProbe(request);
             case "status" -> result = Protocol.fields("credentialLocked", credentialLocked(),
                     "displays", describe(true), "keepAwakeIntervalMs", 2000,
                     "pendingCameraReleases", pendingCreations.size(),
@@ -268,6 +285,104 @@ final class AndroidBackend implements AutoCloseable {
         }
         return new Reply(result, null);
         }
+    }
+
+    /**
+     * 声音转发：在调用方持有全局锁时打开采集源，回复流头后在连接上持续写 Opus 包。
+     * 手机上发常驻通知，结束时替换为已停止。
+     */
+    private Reply audio(Protocol.Request request) throws Exception {
+        int id = request.displayId();
+        Screen screen = owned(id);
+        if (screen.releasePending) throw CameraRelease.busy();
+        AudioRules.requireTarget(screen.camera != null, screen.audioStreaming);
+        captureAllowed(id);
+        String route = AudioRules.choose(request.audioRoute(), screen.virtualAudio, Build.VERSION.SDK_INT);
+        Set<Integer> uids = route.equals(AudioRules.ROUTE_PLAYBACK_CAPTURE) ? uidsOn(id) : Set.of();
+        AudioStream.Source source = openAudio(route, screen, uids);
+        screen.audioStreaming = true;
+        notifyAudio(id, true);
+        return new Reply(Protocol.fields("displayId", id, "codec", "opus", "sampleRate", AudioRules.SAMPLE_RATE,
+                "channels", AudioRules.CHANNELS, "route", route, "packet", "aad-audio-packet/1"), null, (in, out) -> {
+            try {
+                AudioStream.run(source, in, out, () -> audioStopReason(id, screen, route, uids));
+            } finally {
+                synchronized (AndroidBackend.this) { screen.audioStreaming = false; }
+                notifyAudio(id, false);
+            }
+        });
+    }
+
+    /** 探针：两条路线各试 seconds 秒，只报是否可用、字节数与峰值，不保存也不转发声音。 */
+    private Map<String, Object> audioProbe(Protocol.Request request) throws Exception {
+        int id = request.displayId();
+        Screen screen = owned(id);
+        if (screen.releasePending) throw CameraRelease.busy();
+        AudioRules.requireTarget(screen.camera != null, screen.audioStreaming);
+        captureAllowed(id);
+        List<Object> routes = new ArrayList<>();
+        notifyAudio(id, true);
+        try {
+            for (String route : List.of(AudioRules.ROUTE_VIRTUAL_DEVICE, AudioRules.ROUTE_PLAYBACK_CAPTURE)) {
+                try {
+                    AudioRules.choose(route, screen.virtualAudio, Build.VERSION.SDK_INT);
+                    Set<Integer> uids = route.equals(AudioRules.ROUTE_PLAYBACK_CAPTURE) ? uidsOn(id) : Set.of();
+                    try (AudioStream.Source source = openAudio(route, screen, uids)) {
+                        int[] level = AudioStream.probe(source, request.seconds());
+                        routes.add(Protocol.fields("route", route, "available", true, "bytes", level[0], "peak", level[1],
+                                "apps", uids.size()));
+                    }
+                } catch (Protocol.Failure error) {
+                    routes.add(Protocol.fields("route", route, "available", false, "code", error.code, "message", error.getMessage()));
+                } catch (Exception error) {
+                    routes.add(Protocol.fields("route", route, "available", false, "code", "AUDIO_UNAVAILABLE",
+                            "message", error.getClass().getSimpleName()));
+                }
+            }
+        } finally { notifyAudio(id, false); }
+        return Protocol.fields("displayId", id, "seconds", request.seconds(), "routes", routes);
+    }
+
+    private AudioStream.Source openAudio(String route, Screen screen, Set<Integer> uids) throws Exception {
+        if (route.equals(AudioRules.ROUTE_VIRTUAL_DEVICE)) {
+            Object device = screen.unlocked == null ? null : screen.unlocked.device();
+            if (device == null) throw new Protocol.Failure("UNSUPPORTED_API", "virtual device is not available for this display");
+            return AudioStream.virtualDevice(device, screen.display);
+        }
+        return AudioStream.playbackCapture(cameraContext(), uids);
+    }
+
+    private Set<Integer> uidsOn(int id) throws Exception {
+        Set<Integer> uids;
+        try { uids = AudioStream.uidsOnDisplay(cameraContext(), id); }
+        catch (Exception error) { throw new Protocol.Failure("AUDIO_UNAVAILABLE", "cannot list apps on the display: " + error.getClass().getSimpleName()); }
+        AudioRules.requireApps(uids);
+        return uids;
+    }
+
+    // 旁路线程每秒调用；查询失败一律按锁定处理，宁可断流也不在不确定时继续发声音。
+    private String audioStopReason(int id, Screen screen, String route, Set<Integer> uids) {
+        boolean present;
+        synchronized (this) { present = !closed && screens.get(id) == screen && !screen.releasePending; }
+        boolean locked;
+        try { locked = !unlockedIds.contains(id) && credentialLocked(); }
+        catch (Exception error) { locked = true; }
+        boolean changed = false;
+        if (present && !locked && route.equals(AudioRules.ROUTE_PLAYBACK_CAPTURE)) {
+            try { changed = !AudioStream.uidsOnDisplay(cameraContext(), id).equals(uids); }
+            catch (Exception error) { changed = true; }
+        }
+        return AudioRules.stopReason(present, locked, changed);
+    }
+
+    private static void notifyAudio(int id, boolean active) {
+        String text = active
+                ? "The connected computer is receiving the sound of virtual display " + id + "."
+                : "The connected computer stopped receiving the sound of virtual display " + id + ".";
+        try {
+            new ProcessBuilder("cmd", "notification", "post", "-S", "bigtext", "-t", "aactl virtual display audio",
+                    "aactl-audio-" + id, text).redirectErrorStream(true).start();
+        } catch (Exception error) { System.err.println("audio notification failed: " + error.getClass().getSimpleName()); }
     }
 
     // 只接受本进程拥有的虚拟屏；按下前检查凭据锁，锁定时不向任何屏注入新手势。
@@ -391,6 +506,9 @@ final class AndroidBackend implements AutoCloseable {
         // 非空表示该屏建在始终解锁的虚拟设备上，锁屏时仍可交互；watch 记录锁定历史以便解锁后自动关闭。
         UnlockedDisplayBackend unlocked;
         UnlockPolicy.Watch watch;
+        // whenLockedAllow：锁屏挂机屏；virtualAudio：屏建在虚拟设备上，可用虚拟设备音频；audioStreaming：正在转发声音。
+        boolean whenLockedAllow, virtualAudio;
+        volatile boolean audioStreaming;
         // 非空表示正在推流：画面经 GL 分流，ImageReader 仍收到同样的帧。
         VideoTee tee;
         private Image latest;
@@ -416,7 +534,8 @@ final class AndroidBackend implements AutoCloseable {
             Map<String, Object> description = Protocol.fields("displayId", id, "width", width,
                     "height", height, "dpi", dpi, "focus", focus,
                     "focusIsolated", Policy.focusIsolated(Build.VERSION.SDK_INT, focus),
-                    "whenLocked", unlocked != null ? "allow" : "pause");
+                    "whenLocked", whenLockedAllow ? "allow" : "pause");
+            if (virtualAudio) description.put("audio", AudioRules.ROUTE_VIRTUAL_DEVICE);
             if (camera != null) {
                 description.put("camera", "back");
                 Map<String, Object> cameraInfo = camera.describe();

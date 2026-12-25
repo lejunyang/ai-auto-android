@@ -72,6 +72,8 @@ type Screen struct {
 	DisplayFlags  *int        `json:"displayFlags,omitempty"`
 	// WhenLocked 为 allow 表示锁屏时仍可交互（下次解锁自动关闭）；旧 helper 不返回此字段。
 	WhenLocked string `json:"whenLocked,omitempty"`
+	// Audio 为 virtualDevice 表示该屏建在虚拟设备上，声音可经虚拟设备音频转发；旧 helper 与普通屏不返回此字段。
+	Audio string `json:"audio,omitempty"`
 }
 
 // NormalizeFocus 限定二值策略并提供安全默认值；不接受原始框架标志。
@@ -305,6 +307,9 @@ func decodeEnvelope(line []byte, out any) error {
 		allowed[apperr.CodeVirtualCameraUnavailable] = true
 		allowed[apperr.CodeCameraImageInvalid] = true
 		allowed[apperr.CodeVirtualCameraBusy] = true
+		// 声音转发：采集接口不可用，或该屏没有应用可按 uid 采集。
+		allowed["AUDIO_UNAVAILABLE"] = true
+		allowed["DISPLAY_EMPTY"] = true
 		if !allowed[response.Error.Code] {
 			return protocolError("Unknown displayd error code.")
 		}

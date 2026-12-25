@@ -23,9 +23,11 @@ type deviceInfo struct {
 	UnicodeText bool `json:"unicodeText"`
 	// MultiTouch 表示跟手模式可以同时转发第二根手指（`touch` 消息，pointer 1），用于捏合等双指手势。
 	MultiTouch bool `json:"multiTouch"`
-	Width      int  `json:"width"`
-	Height     int  `json:"height"`
-	Rotation   int  `json:"rotation"`
+	// Audio 表示操作员用 --audio 开启了该虚拟屏的声音转发；查看页据此显示声音开关，默认不播放。
+	Audio    bool `json:"audio"`
+	Width    int  `json:"width"`
+	Height   int  `json:"height"`
+	Rotation int  `json:"rotation"`
 }
 
 type message map[string]any
