@@ -140,7 +140,8 @@ final class AndroidBackend implements AutoCloseable {
                             "binaryPng", true, "credentialLockGuard", true,
                             "groupAwakeQuery", Build.VERSION.SDK_INT >= 34,
                             "focusIsolation", Build.VERSION.SDK_INT >= 34,
-                            "virtualCamera", cameraAssociation > 0, "motionInjection", true, "multiTouch", true, "h264Stream", true,
+                            "virtualCamera", cameraAssociation > 0,
+                            "cameraVideo", cameraAssociation > 0 && Build.VERSION.SDK_INT >= 35, "motionInjection", true, "multiTouch", true, "h264Stream", true,
                             "unlockedDisplay", cameraAssociation > 0 && Build.VERSION.SDK_INT >= 34,
                             // 声音转发：方法存在即 audioStream；两条路线各自的前提单独声明，是否真的可用以探针为准。
                             "audioStream", true, "virtualAudio", cameraAssociation > 0 && Build.VERSION.SDK_INT >= 33,
@@ -213,17 +214,16 @@ final class AndroidBackend implements AutoCloseable {
             case "camera.setImage" -> {
                 CameraPolicy.path(request.path());
                 try {
-                    CameraPolicy.requireAvailable(cameraAssociation > 0, Build.VERSION.SDK_INT);
-                    Policy.captureAllowed(credentialLocked());
-                    Screen screen = owned(request.displayId());
-                    if (screen.releasePending) throw CameraRelease.busy();
-                    if (screen.camera == null) throw new Protocol.Failure("VIRTUAL_CAMERA_NOT_ENABLED", "Display has no camera; create a new display with --camera back");
-                    screen.camera.setImage(request.path());
+                    cameraScreen(request.displayId()).setImage(request.path());
                     result = Protocol.fields("displayId", request.displayId(), "imageSet", true);
-                } finally {
-                    try { android.system.Os.remove(request.path()); }
-                    catch (Exception ignored) { /* 即使所有权或锁定检查失败也清理本次图片。 */ }
-                }
+                } finally { removeTransfer(request.path()); }
+            }
+            case "camera.setVideo" -> {
+                CameraPolicy.videoPath(request.path());
+                try {
+                    result = Protocol.fields("displayId", request.displayId(), "videoSet", true);
+                    result.putAll(cameraScreen(request.displayId()).setVideo(request.path(), request.loop()));
+                } finally { removeTransfer(request.path()); }
             }
             case "display.close" -> {
                 Screen screen = owned(request.displayId());
@@ -463,6 +463,21 @@ final class AndroidBackend implements AutoCloseable {
         List<Object> list = new ArrayList<>();
         for (var entry : screens.entrySet()) list.add(entry.getValue().describe(entry.getKey(), status));
         return list;
+    }
+
+    /** 换图与换视频共用的前提：能力、锁定状态、归属，以及该屏确实带摄像头且没有在释放。 */
+    private VirtualCameraBackend cameraScreen(int id) throws Protocol.Failure {
+        CameraPolicy.requireAvailable(cameraAssociation > 0, Build.VERSION.SDK_INT);
+        Policy.captureAllowed(credentialLocked());
+        Screen screen = owned(id);
+        if (screen.releasePending) throw CameraRelease.busy();
+        if (screen.camera == null) throw new Protocol.Failure("VIRTUAL_CAMERA_NOT_ENABLED", "Display has no camera; create a new display with --camera back");
+        return screen.camera;
+    }
+
+    private static void removeTransfer(String path) {
+        try { android.system.Os.remove(path); }
+        catch (Exception ignored) { /* 即使所有权或锁定检查失败也清理本次文件。 */ }
     }
 
     synchronized void keepAwake() {

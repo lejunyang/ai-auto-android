@@ -287,6 +287,12 @@ func TestVirtualCameraCLIContracts(t *testing.T) {
 		{"display", "create", "--width", "640", "--height", "480", "--dpi", "240", "--camera", "front"},
 		{"camera", "set-image", "--display", "0", "--image", "image.png"},
 		{"camera", "set-image", "--display", "7", "--image", "image.png", "--force", "true"},
+		{"camera", "set-image", "--display", "7", "--image", "image.png", "--once"},
+		{"camera", "set-video", "--display", "0", "--video", "clip.mp4"},
+		{"camera", "set-video", "--display", "7", "--video", "clip.mp4", "--once=false"},
+		{"camera", "set-video", "--display", "7", "--video", "clip.mp4", "--once", "--once"},
+		{"camera", "set-video", "--display", "7", "--image", "image.png"},
+		{"camera", "clear", "--display", "7"},
 	} {
 		fake := &displayCapturingAutomation{}
 		app, _ := testApp(&commandExecutor{}, "")
@@ -482,5 +488,27 @@ func TestDisplayAudioOptions(t *testing.T) {
 	}
 	if len(fake.managed) != 2 {
 		t.Fatalf("rejected input reached service: %+v", fake.managed)
+	}
+}
+
+func TestCameraVideoCommandReachesTheOperatorService(t *testing.T) {
+	for _, once := range []bool{false, true} {
+		fake := &displayCapturingAutomation{}
+		app, out := testApp(&commandExecutor{}, "")
+		app.Automation = fake
+		args := []string{"camera", "set-video", "--device", "SERIAL", "--display", "7", "--video", "C:/space path/clip.mp4", "--json"}
+		if once {
+			args = append(args, "--once")
+		}
+		if app.Run(context.Background(), args) != 0 {
+			t.Fatal(out.String())
+		}
+		if len(fake.managed) != 1 {
+			t.Fatal(fake.managed)
+		}
+		r := fake.managed[0]
+		if r.Command != "camera.set-video" || r.DisplayID != 7 || r.Video != "C:/space path/clip.mp4" || r.Image != "" || r.PlayOnce != once {
+			t.Fatalf("%+v", r)
+		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -306,6 +307,7 @@ func decodeEnvelope(line []byte, out any) error {
 		allowed[apperr.CodeVirtualCameraNotEnabled] = true
 		allowed[apperr.CodeVirtualCameraUnavailable] = true
 		allowed[apperr.CodeCameraImageInvalid] = true
+		allowed[apperr.CodeCameraVideoInvalid] = true
 		allowed[apperr.CodeVirtualCameraBusy] = true
 		// 声音转发：采集接口不可用，或该屏没有应用可按 uid 采集。
 		allowed["AUDIO_UNAVAILABLE"] = true
@@ -331,7 +333,7 @@ func (c *Client) call(ctx context.Context, serial, method string, fields map[str
 		*out.(*Hello) = hello
 		return nil, nil
 	}
-	if method == "camera.setImage" || fields["camera"] == "back" {
+	if strings.HasPrefix(method, "camera.") || fields["camera"] == "back" {
 		if !hello.Capabilities["virtualCamera"] {
 			return nil, cameraNotEnabled()
 		}
@@ -638,7 +640,7 @@ func (c *Client) stop(ctx context.Context, serial string, keepAssociation bool, 
 					associationErr = host.CleanupCameraAssociation(ctx, serial, user)
 				}
 				report.CameraAssociation = step(associationErr)
-				imagesErr = host.CleanupCameraImages(ctx, serial)
+				imagesErr = host.CleanupCameraMedia(ctx, serial)
 				report.CameraImages = step(imagesErr)
 			}
 			if joined := errors.Join(filesErr, associationErr, imagesErr); joined != nil {

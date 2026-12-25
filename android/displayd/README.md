@@ -143,6 +143,8 @@ base64，也没有二进制体后的换行。失败头不带二进制体，取�
   `LOCK_STATE_ALWAYS_UNLOCKED` 的虚拟设备并在其上建屏。该屏的取帧、推流与按下跳过凭据锁检查；创建时用
   `cmd notification post` 在手机上发提示；保活定时器看到锁定后又解锁时自动关闭该屏并把提示改为已关闭。
   系统不放行时返回 `UNSUPPORTED_API`，不退回普通屏。
+- `camera.setVideo` 请求必须有 `id,method,displayId,path,playback`，path 为同一 UUID 模式的 `.mp4`，playback 只能是
+  `loop` 或 `once`；首帧解码成功才替换画面并返回 `videoSet,width,height,durationMs,loop`。能力位 `cameraVideo`。
 - `camera.setImage` 请求必须有 `id,method,displayId,path`，path仅接受
   `/data/local/tmp/aactl-camera-UUID.img` 的随机v4 UUID模式，响应 `displayId,imageSet:true`。
 - 摄像头屏的create/list/status对象增加 `camera:"back"`、`displayFlags` 和
@@ -223,6 +225,7 @@ API 34+ 的 `groupAwake` 来自 `IPowerManager.isDisplayInteractive(displayId)`�
 | `VIRTUAL_CAMERA_NOT_ENABLED` | 未以摄像头模式启动，或目标普通屏没有摄像头；提示操作员重新启动/创建 |
 | `VIRTUAL_CAMERA_UNAVAILABLE` | API<35、系统服务/特性缺失或创建失败；message保留API、异常类型和定位原因 |
 | `CAMERA_IMAGE_INVALID` | 图片不是PNG/JPEG、超过8MiB/4096、路径不是固定UUID模式或读取失败 |
+| `CAMERA_VIDEO_INVALID` | 视频不是H.264/H.265 MP4、超过64MiB/1920×1080/10分钟、路径不是固定UUID模式或首帧解码失败 |
 
 策略由代码映射为固定标志，仍拒绝原始 `flags`：
 

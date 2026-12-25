@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,7 @@ type cameraHostFake struct {
 	associationCreated                      bool
 }
 
-func (h *cameraHostFake) CleanupCameraImages(context.Context, string) error { return nil }
+func (h *cameraHostFake) CleanupCameraMedia(context.Context, string) error { return nil }
 
 func (h *cameraHostFake) EnsureCameraAssociation(context.Context, string) (adb.CameraAssociation, error) {
 	h.ensured++
@@ -54,13 +55,13 @@ func (h *cameraHostFake) StartDisplaydCamera(context.Context, string, adb.Camera
 	h.state.Bound = true
 	return nil
 }
-func (h *cameraHostFake) PushCameraImage(_ context.Context, _ string, local, remote string) error {
+func (h *cameraHostFake) PushCameraMedia(_ context.Context, _ string, local, remote string) error {
 	h.pushed++
 	h.local, h.remote = local, remote
 	h.bytes, _ = os.ReadFile(local)
 	return h.pushErr
 }
-func (h *cameraHostFake) RemoveCameraImage(ctx context.Context, _, remote string) error {
+func (h *cameraHostFake) RemoveCameraMedia(ctx context.Context, _, remote string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -84,7 +85,7 @@ func cameraWire(t *testing.T, enabled bool, response func(map[string]any) string
 			data := helloJSON
 			if r["method"] == "hello" {
 				if enabled {
-					data = strings.Replace(data, `"binaryPng":true`, `"virtualCamera":true,"binaryPng":true`, 1)
+					data = strings.Replace(data, `"binaryPng":true`, `"virtualCamera":true,"cameraVideo":true,"binaryPng":true`, 1)
 					data = strings.Replace(data, `"apiLevel":35`, `"virtualCameraUser":10,"apiLevel":35`, 1)
 				}
 			} else {
@@ -338,5 +339,101 @@ func TestCameraLifecycleCleansStartupUserAfterShutdown(t *testing.T) {
 	result, err := c.Stop(context.Background(), "SERIAL")
 	if err != nil || !result.Stopped || h.cleaned != 1 || len(h.cleanupUsers) != 1 || h.cleanupUsers[0] != 10 {
 		t.Fatal(result, err, h)
+	}
+}
+
+func testVideo(t *testing.T, size int64) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "clip.mp4")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.WriteString("\x00\x00\x00\x18ftypmp42payload")
+	if err = errors.Join(writeErr, file.Truncate(size), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCameraVideoTransfersOneSnapshotAndCleansUp(t *testing.T) {
+	for _, failure := range []string{"", "once", "push", "helper", "mismatch"} {
+		t.Run(failure, func(t *testing.T) {
+			once := failure == "once"
+			c, h := cameraWire(t, true, func(r map[string]any) string {
+				if r["method"] == "display.list" {
+					return cameraOK(`{"displays":[` + cameraScreenJSON + `]}`)
+				}
+				playback := "loop"
+				if once {
+					playback = "once"
+				}
+				if r["method"] != "camera.setVideo" || r["displayId"] != float64(7) || r["playback"] != playback || len(r) != 5 {
+					t.Error("unexpected video request", r)
+				}
+				if failure == "helper" {
+					return `{"id":1,"ok":false,"error":{"code":"CAMERA_VIDEO_INVALID","message":"expected H.264"}}`
+				}
+				loop := strconv.FormatBool(!once && failure != "mismatch")
+				return cameraOK(`{"displayId":7,"videoSet":true,"width":640,"height":480,"durationMs":3000,"loop":` + loop + `}`)
+			})
+			if failure == "push" {
+				h.pushErr = errors.New("push failed")
+			}
+			result, err := c.SetCameraVideo(context.Background(), "SERIAL", 7, testVideo(t, 4096), once)
+			if succeeded := failure == "" || once; (err == nil) != succeeded || succeeded && (!result.VideoSet || result.Loop == once) {
+				t.Fatal(result, err)
+			}
+			if failure == "helper" {
+				requireCode(t, err, apperr.CodeCameraVideoInvalid)
+			}
+			if h.pushed != 1 || h.removedImages != 1 || len(h.bytes) != 4096 || !regexp.MustCompile(`^/data/local/tmp/aactl-camera-[0-9a-f-]{36}\.mp4$`).MatchString(h.remote) {
+				t.Fatal(h.pushed, h.removedImages, len(h.bytes), h.remote)
+			}
+			if _, e := os.Stat(h.local); !os.IsNotExist(e) {
+				t.Fatal("local snapshot leaked")
+			}
+		})
+	}
+}
+
+func TestCameraVideoIsCheckedBeforeTheDevice(t *testing.T) {
+	webm := filepath.Join(t.TempDir(), "clip.webm")
+	_ = os.WriteFile(webm, []byte("\x1aE\xdf\xa3 not an mp4 file"), 0600)
+	for name, path := range map[string]string{
+		"missing": filepath.Join(t.TempDir(), "none.mp4"), "directory": t.TempDir(), "container": webm,
+		"oversize": testVideo(t, maxCameraVideo+1), "truncated": testVideo(t, 8),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, h := fakeClient(t, nil)
+			_, err := c.SetCameraVideo(context.Background(), "SERIAL", 7, path, false)
+			requireCode(t, err, apperr.CodeCameraVideoInvalid)
+			if h.forwarded != 0 {
+				t.Fatal("invalid video reached device")
+			}
+		})
+	}
+	var kept countingWriter
+	if err := cameraVideo(testVideo(t, maxCameraVideo), &kept); err != nil || int64(kept) != maxCameraVideo {
+		t.Fatal("exact 64MiB rejected", kept, err)
+	}
+}
+
+type countingWriter int64
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	*w += countingWriter(len(p))
+	return len(p), nil
+}
+
+func TestCameraVideoNeedsAHelperThatDeclaresIt(t *testing.T) {
+	c, h := cameraWire(t, false, func(map[string]any) string {
+		t.Error("request reached a helper without the capability")
+		return cameraOK(`{}`)
+	})
+	_, err := c.SetCameraVideo(context.Background(), "SERIAL", 7, testVideo(t, 4096), false)
+	requireCode(t, err, apperr.CodeVirtualCameraNotEnabled)
+	if h.pushed != 0 {
+		t.Fatal("video was pushed")
 	}
 }

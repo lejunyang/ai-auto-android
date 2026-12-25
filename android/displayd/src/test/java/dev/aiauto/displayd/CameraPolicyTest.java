@@ -71,4 +71,25 @@ public class CameraPolicyTest {
         assertEquals(p, r.path()); assertEquals(2, r.displayId());
         failure("INVALID_ARGUMENT", () -> Protocol.read(new ByteArrayInputStream("{\"id\":1,\"method\":\"display.create\",\"width\":640,\"height\":480,\"dpi\":240,\"camera\":\"front\"}\n".getBytes(StandardCharsets.UTF_8))));
     }
+    @Test public void videoBudgetAndTransferPath() throws Exception {
+        CameraPolicy.video("video/avc", 1920, 1080, 600_000_000L);
+        CameraPolicy.video("video/hevc", 1080, 1920, 1);
+        CameraPolicy.video("video/avc", 1920, 1088, 1);
+        failure("CAMERA_VIDEO_INVALID", () -> CameraPolicy.video("video/av01", 640, 480, 1));
+        failure("CAMERA_VIDEO_INVALID", () -> CameraPolicy.video(null, 640, 480, 1));
+        failure("CAMERA_VIDEO_INVALID", () -> CameraPolicy.video("video/avc", 1922, 1080, 1));
+        failure("CAMERA_VIDEO_INVALID", () -> CameraPolicy.video("video/avc", 1920, 1200, 1));
+        failure("CAMERA_VIDEO_INVALID", () -> CameraPolicy.video("video/avc", 640, 480, 0));
+        failure("CAMERA_VIDEO_INVALID", () -> CameraPolicy.video("video/avc", 640, 480, 600_000_001L));
+        String path = "/data/local/tmp/aactl-camera-12345678-1234-4234-8234-123456789abc.";
+        CameraPolicy.videoPath(path + "mp4");
+        for (String bad : new String[]{null, path + "img", path + "mp4/", "/sdcard/a.mp4", path.replace("aactl", "../x") + "mp4"})
+            failure("CAMERA_VIDEO_INVALID", () -> CameraPolicy.videoPath(bad));
+        failure("CAMERA_IMAGE_INVALID", () -> CameraPolicy.path(path + "mp4"));
+    }
+    @Test public void playbackIsExplicit() throws Exception {
+        assertTrue(CameraPolicy.loops("loop")); assertFalse(CameraPolicy.loops("once"));
+        failure("INVALID_ARGUMENT", () -> CameraPolicy.loops("forever"));
+        failure("INVALID_ARGUMENT", () -> CameraPolicy.loops(null));
+    }
 }

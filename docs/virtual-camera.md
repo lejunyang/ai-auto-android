@@ -1,4 +1,4 @@
-# 虚拟屏静态图片摄像头
+# 虚拟屏图片与视频摄像头
 
 操作员可在 API35+ 且系统支持 VirtualCamera 的设备上，创建虚拟设备拥有的虚拟屏和后置摄像头。普通屏继续使用原 DisplayManager 路径。集成方与负责人已在NX888J/API36验证 **isolated、fixture、640×480单流的GPU出流、图片读回/切换及33分钟运行**；对应的是下述验收产物。高分辨率、steal读回、IME、息屏和第三方应用仍未验证。
 
@@ -8,6 +8,7 @@
 aactl display start --device SERIAL --virtual-camera --helper PATH_TO_DISPLAYD_APK --json
 aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --focus isolated --camera back --json
 aactl camera set-image --device SERIAL --display N --image PATH_TO_LOCAL_PNG_OR_JPEG --json
+aactl camera set-video --device SERIAL --display N --video PATH_TO_LOCAL_MP4 --json
 aactl display list --device SERIAL --json
 aactl display status --device SERIAL --json
 aactl display close --device SERIAL --display N --json
@@ -28,6 +29,20 @@ adb -s SERIAL shell cmd companiondevice list USER_ID
 
 `cameraInfo.availability` 为保守诊断：`available`表示注册成功且服务监视已建立、尚未观察到失败；`unknown`表示未能建立监视（旧helper缺字段也按未知处理）；`unavailable`表示观察到服务Binder死亡或真实流渲染失败，`availabilityReason`说明来源。旧`cameraId`仍保留作注册历史，不能据此认定它仍存在。Binder存活不等于每个相机仍注册，更不等于目标应用权限或读回通过；该字段不是完整CameraManager活性探测。失效状态保持到操作员关闭屏后重建，helper不自动重建或重试。
 
+## 视频输入
+
+`camera set-video` 把本机 MP4 作为摄像头画面，默认循环，加 `--once` 只播一遍并停在最后一帧。限制：H.264 或 H.265，
+不超过 64 MiB、1920×1080（竖拍也可以）和 10 分钟；声音忽略；超过约 30fps 的帧会抽掉。
+
+- 命令成功表示设备已解出首帧并换上，不表示应用已经看到画面。失败返回 `CAMERA_VIDEO_INVALID`，原来的图片或视频继续使用。
+- 没有应用打开摄像头时视频暂停，应用打开后从原处继续，所以可以先设好视频再打开应用。
+- `set-image` 与 `set-video` 互相替换，不需要重建虚拟屏。`cameraInfo.source` 是 none/image/video，
+  `cameraInfo.video` 报告尺寸、状态（playing/paused/ended/failed）、帧数、循环次数与错误。
+- helper 需要声明 `cameraVideo` 能力；旧 helper 会提示停止后换用同版 helper。
+
+已在 API 35 模拟器上以 helper 的真实代码验证解码、方向、帧率、暂停、替换与清理；模拟器缺 `GL_EXT_YUV_target`，注册不了虚拟摄像头，
+**应用经系统摄像头读回视频还没有在真机上验证**，见[规格与记录](../.trae/specs/virtual-camera-video/progress.md)。
+
 ## MCP 与权限
 
 `android_display_create` 在原有 `device,width,height,dpi,focus` 参数之外接受可选 `camera:"back"`，仍经过显示管理风险门。例：
@@ -36,7 +51,7 @@ adb -s SERIAL shell cmd companiondevice list USER_ID
 {"device":"SERIAL","width":720,"height":1280,"dpi":240,"focus":"isolated","camera":"back"}
 ```
 
-MCP 不提供 helper 启停、图片设置、主机路径或权限授予入口，工具总数仍为 20。`risk.go`、`bridge_action.go`、`file_transfer.go` 的风险门未改变。
+MCP 不提供 helper 启停、图片或视频设置、主机路径或权限授予入口，工具总数仍为 20。`risk.go`、`bridge_action.go`、`file_transfer.go` 的风险门未改变。
 
 **本机稳定使用需要目标应用在默认设备与虚拟设备两处都有CAMERA授权。产品不代授权，也不自动点系统权限框。** 负责人先在系统设置里给目标应用默认设备的相机权限，再在虚拟屏相机页的系统框中完成虚拟设备授权。可通过最新`observe screenshot/hierarchy --display N`由负责人自己判断并点按该框；若无法可靠展示或定位则停下人工处理，不使用pm grant/appops旁路。具体产品授权形态仍待负责人决定；其它ROM需独立验收。
 
@@ -196,6 +211,7 @@ MCP失败轮在boot_completed后约34秒开跑（仅8秒缓冲），android_disp
 | VIRTUAL_CAMERA_UNAVAILABLE | 6 | API<35、服务/特性缺失或框架创建失败；保留 message 的 API、异常与原因，不改用真实摄像头 |
 | VIRTUAL_CAMERA_BUSY | 4 | retryable=true；保持helper与关联，先由操作员让应用释放相机，再重试close/stop，禁止kill helper |
 | CAMERA_IMAGE_INVALID | 2 | 检查 PNG/JPEG、8 MiB/4096 上限或内部临时路径/读取失败，不循环上传 |
+| CAMERA_VIDEO_INVALID | 2 | 检查 MP4、H.264/H.265、64 MiB、1920×1080、10 分钟上限；message 说明是哪一项，不循环上传 |
 
 仍未验证：VIRTUAL_CAMERA_BUSY实际触发与人工force-stop后同编号重试恢复（本次均在6秒内释放，未触发BUSY）、两块摄像头屏同时shutdown、创建失败残留、restricted强制断流下availability是否误报、新fixture断流后自动重连、1280×720/1920×1080实际出流、steal带应用读回、IME、主屏息屏、任何第三方应用及多轮统计。模拟器四项已执行，MCP保留2/3结果，不代表flaky问题关闭。负责人手机有锁屏密码，息屏会进入凭据锁，本工具不要求关闭凭据锁来验收。视频、图片MCP主机路径准入、双授权产品形态、BUSY恢复/两屏shutdown/创建残留复验、冷启动稳定规则与MCP多轮统计、最近任务是否处理及跨OEM矩阵在N60.6登记；不把已有单流实证外推为全部能力交付。
 

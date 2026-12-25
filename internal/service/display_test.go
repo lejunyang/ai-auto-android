@@ -36,6 +36,8 @@ type cameraDisplays struct {
 	focusDisplays
 	cameraCalls   int
 	camera, image string
+	video         string
+	once          bool
 }
 
 func (f *cameraDisplays) StartWithCamera(context.Context, string, string) (vdisplay.Hello, error) {
@@ -47,6 +49,11 @@ func (f *cameraDisplays) CreateWithCamera(_ context.Context, _ string, _, _, _ i
 	f.focus = focus
 	f.camera = camera
 	return vdisplay.Screen{}, nil
+}
+func (f *cameraDisplays) SetCameraVideo(_ context.Context, _ string, _ int, video string, once bool) (vdisplay.CameraVideoResult, error) {
+	f.cameraCalls++
+	f.video, f.once = video, once
+	return vdisplay.CameraVideoResult{DisplayID: 7, VideoSet: true}, nil
 }
 func (f *cameraDisplays) SetCameraImage(_ context.Context, _ string, _ int, image string) (vdisplay.CameraImageResult, error) {
 	f.cameraCalls++
@@ -61,17 +68,18 @@ func TestVirtualCameraServiceRoutingAndValidation(t *testing.T) {
 		{Command: "start", Device: "SERIAL", VirtualCamera: true},
 		{Command: "create", Device: "SERIAL", Camera: "back"},
 		{Command: "camera.set-image", Device: "SERIAL", DisplayID: 7, Image: "image.png"},
+		{Command: "camera.set-video", Device: "SERIAL", DisplayID: 7, Video: "clip.mp4", PlayOnce: true},
 	} {
 		if _, err := s.ManageDisplay(context.Background(), r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if f.cameraCalls != 3 || f.calls != 0 || f.focus != "isolated" || f.camera != "back" || f.image != "image.png" {
+	if f.cameraCalls != 4 || f.video != "clip.mp4" || !f.once || f.calls != 0 || f.focus != "isolated" || f.camera != "back" || f.image != "image.png" {
 		t.Fatal(f)
 	}
 	_, err := s.ManageDisplay(context.Background(), DisplayRequest{Command: "create", Device: "SERIAL", Camera: "front"})
 	assertServiceCode(t, err, apperr.CodeInvalidArgument)
-	if f.cameraCalls != 3 {
+	if f.cameraCalls != 4 {
 		t.Fatal("invalid camera reached backend")
 	}
 	s.displays = &focusDisplays{}

@@ -358,6 +358,7 @@ aactl bridge snapshot --device SERIAL \
 | `VIRTUAL_CAMERA_UNAVAILABLE` | 保留 API/异常原因；API35+仍可能缺少服务或 GL_EXT_YUV_target，勿回退真实摄像头 |
 | `VIRTUAL_CAMERA_BUSY` | retryable=true、CLI退出4；先由操作员让目标应用释放相机，再显式重试close/stop；不要kill helper，不删除关联 |
 | `CAMERA_IMAGE_INVALID` | 本机 PNG/JPEG ≤8MiB、宽高各≤4096；检查读取失败，不重复上传未知文件 |
+| `CAMERA_VIDEO_INVALID` | 本机 MP4，H.264/H.265，≤64MiB、1920×1080、10 分钟；看 message 确认是哪一项，可先用 ffmpeg 转码 |
 
 摄像头虚拟屏空屏可能返回DISPLAY_EMPTY/FRAME_NOT_READY，注册与imageSet:true不等于读回。
 集成方已验NX888J/API36的isolated/fixture/640×480读回与33分钟单流；其它分辨率、steal读回、

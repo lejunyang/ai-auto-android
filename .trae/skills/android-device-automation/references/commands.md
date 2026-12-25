@@ -190,7 +190,8 @@ API33没有隔离标志，focusIsolated=false；中文输入与多显示Bridge�
 以上焦点/IME/息屏结论只适用于普通 DisplayManager 屏。摄像头屏由 VirtualDevice
 创建，android_display_create额外接受可选camera:"back"，需要操作员先以CLI
 `display start --virtual-camera`启用。只有CLI `camera set-image --display N --image PATH`
-接受本机PNG/JPEG（8MiB/4096上限）；MCP不开放图片路径或启停。应用在虚拟设备上
+接受本机PNG/JPEG（8MiB/4096上限），`camera set-video --display N --video PATH [--once]`
+接受本机MP4（H.264/H.265、64MiB、1080p、10分钟上限，默认循环）；MCP不开放图片、视频路径或启停。应用在虚拟设备上
 的CAMERA必须用户单独授权，不自动点权限框、不给任何应用授予权限。NX888J的isolated/fixture/640×480 GPU读回与33分钟单流已由集成方和负责人验收；需用户默认设备+虚拟设备两处CAMERA授权。高分辨率、steal读回、IME/息屏、多轮统计及自动重连真机效果仍待验。
 操作员CLI可用display stop --device SERIAL --keep-camera-association保留精确关联，
 无匹配省略keptCameraAssociation；普通运行helper忽略开关，不查伴生关联。MCP无入口。

@@ -1,4 +1,4 @@
-// Package vdisplay 管理操作员启用的虚拟摄像头与有界图片传输，模型不接触主机文件路径。
+// Package vdisplay 管理操作员启用的虚拟摄像头与有界图片、视频传输，模型不接触主机文件路径。
 package vdisplay
 
 import (
@@ -17,14 +17,14 @@ import (
 	"github.com/lejunyang/ai-auto-android/internal/apperr"
 )
 
-// CameraHost 只对操作员路径开放固定关联与临时图片操作，不扩展任意 shell 能力。
+// CameraHost 只对操作员路径开放固定关联与临时图片、视频操作，不扩展任意 shell 能力。
 type CameraHost interface {
 	EnsureCameraAssociation(context.Context, string) (adb.CameraAssociation, error)
 	CleanupCameraAssociation(context.Context, string, int) error
 	StartDisplaydCamera(context.Context, string, adb.CameraAssociation) error
-	PushCameraImage(context.Context, string, string, string) error
-	RemoveCameraImage(context.Context, string, string) error
-	CleanupCameraImages(context.Context, string) error
+	PushCameraMedia(context.Context, string, string, string) error
+	RemoveCameraMedia(context.Context, string, string) error
+	CleanupCameraMedia(context.Context, string) error
 }
 
 // CameraAssociationReader 独立提供操作员保留关联时的只读查询，不改变既有清理接口。
@@ -89,6 +89,21 @@ type CameraInfo struct {
 	Availability       string         `json:"availability,omitempty"`
 	AvailabilityReason *string        `json:"availabilityReason,omitempty"`
 	ReleasePending     bool           `json:"releasePending,omitempty"`
+	// Source 是当前画面来源 none/image/video；旧 helper 不报告时留空。
+	Source string       `json:"source,omitempty"`
+	Video  *CameraVideo `json:"video,omitempty"`
+}
+
+// CameraVideo 是视频来源的播放状态；state 为 playing、paused（没有应用取流）、ended 或 failed。
+type CameraVideo struct {
+	Width      int     `json:"width"`
+	Height     int     `json:"height"`
+	DurationMS int64   `json:"durationMs"`
+	Loop       bool    `json:"loop"`
+	State      string  `json:"state"`
+	Frames     int64   `json:"frames"`
+	Loops      int64   `json:"loops"`
+	Error      *string `json:"error"`
 }
 
 // CameraStream 是实际流的渲染诊断，不将注册成功等同于画面读回成功。
@@ -104,6 +119,16 @@ type CameraStream struct {
 type CameraImageResult struct {
 	DisplayID int  `json:"displayId"`
 	ImageSet  bool `json:"imageSet"`
+}
+
+// CameraVideoResult 确认首帧已在设备上解码并换上，不声称应用已看到画面。
+type CameraVideoResult struct {
+	DisplayID  int   `json:"displayId"`
+	VideoSet   bool  `json:"videoSet"`
+	Width      int   `json:"width"`
+	Height     int   `json:"height"`
+	DurationMS int64 `json:"durationMs"`
+	Loop       bool  `json:"loop"`
 }
 
 func cameraNotEnabled() error {
@@ -138,7 +163,10 @@ func (c *Client) CreateWithCamera(ctx context.Context, serial string, width, hei
 	return r, err
 }
 
-const maxCameraImage = 8 * 1024 * 1024
+const (
+	maxCameraImage = 8 * 1024 * 1024
+	maxCameraVideo = 64 * 1024 * 1024
+)
 
 // Android Display.getFlags()结果命名空间，不能用于VirtualDisplayConfig的请求标志。
 const (
@@ -176,74 +204,131 @@ func cameraImage(path string) ([]byte, error) {
 	return data, nil
 }
 
+// cameraVideo 把本机视频复制成快照并检查大小与容器标志；编码、尺寸与时长只有设备能准确读出，由 helper 核对。
+func cameraVideo(path string, snapshot io.Writer) error {
+	invalid := func(reason string) error { return apperr.New(apperr.CodeCameraVideoInvalid, reason, false, nil) }
+	file, err := os.Open(path)
+	if err != nil {
+		return invalid("Cannot open local camera video")
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 12 || info.Size() > maxCameraVideo {
+		return invalid("Camera video must be a regular MP4 file <= 64 MiB")
+	}
+	header := make([]byte, 12)
+	if _, err = io.ReadFull(file, header); err != nil || string(header[4:8]) != "ftyp" {
+		return invalid("Expected an MP4 file (H.264 or H.265, up to 1920x1080 and 10 minutes)")
+	}
+	size, err := io.Copy(snapshot, io.LimitReader(io.MultiReader(bytes.NewReader(header), file), maxCameraVideo+1))
+	if err != nil || size > maxCameraVideo {
+		return invalid("Cannot read camera video within 64 MiB budget")
+	}
+	return nil
+}
+
 // SetCameraImage 在已验证目标与能力后传输快照，任何失败都用同一随机路径清理，绝不回退主屏。
 func (c *Client) SetCameraImage(ctx context.Context, serial string, id int, path string) (result CameraImageResult, returnErr error) {
+	err := c.sendCameraMedia(ctx, serial, id, "virtualCamera", ".img", func(snapshot io.Writer) error {
+		data, err := cameraImage(path)
+		if err == nil {
+			_, err = snapshot.Write(data)
+		}
+		return err
+	}, func(remote string) error {
+		_, err := c.call(ctx, serial, "camera.setImage", map[string]any{"displayId": id, "path": remote}, &result)
+		if err == nil && (result.DisplayID != id || !result.ImageSet) {
+			err = protocolError("Invalid camera image response")
+		}
+		return err
+	})
+	return result, err
+}
+
+// SetCameraVideo 与图片走同一条传输与清理路径；默认循环，once 时停在最后一帧。
+func (c *Client) SetCameraVideo(ctx context.Context, serial string, id int, path string, once bool) (result CameraVideoResult, returnErr error) {
+	playback := "loop"
+	if once {
+		playback = "once"
+	}
+	err := c.sendCameraMedia(ctx, serial, id, "cameraVideo", ".mp4", func(snapshot io.Writer) error {
+		return cameraVideo(path, snapshot)
+	}, func(remote string) error {
+		_, err := c.call(ctx, serial, "camera.setVideo", map[string]any{"displayId": id, "path": remote, "playback": playback}, &result)
+		if err == nil && (result.DisplayID != id || !result.VideoSet || result.Loop == once || result.Width <= 0 || result.Height <= 0) {
+			err = protocolError("Invalid camera video response")
+		}
+		return err
+	})
+	return result, err
+}
+
+// sendCameraMedia 依次校验本机文件、能力与归属，再推送快照并交给 apply；无论成败都清理本机与设备上的临时文件。
+func (c *Client) sendCameraMedia(ctx context.Context, serial string, id int, capability, extension string, snapshot func(io.Writer) error, apply func(string) error) (returnErr error) {
 	if err := displayID(id); err != nil {
-		return result, err
+		return err
 	}
 	if err := adb.ValidateSerial(serial); err != nil {
-		return result, err
+		return err
 	}
-	data, err := cameraImage(path)
+	file, err := os.CreateTemp("", "aactl-camera-*"+extension)
 	if err != nil {
-		return result, err
+		return err
+	}
+	defer func() { returnErr = errors.Join(returnErr, os.Remove(file.Name())) }()
+	snapshotErr := snapshot(file)
+	closeErr := file.Close()
+	if snapshotErr != nil {
+		return snapshotErr
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	var hello Hello
 	if _, err = c.call(ctx, serial, "hello", nil, &hello); err != nil {
-		return result, err
+		return err
 	}
 	if !hello.Capabilities["virtualCamera"] {
-		return result, cameraNotEnabled()
+		return cameraNotEnabled()
+	}
+	if !hello.Capabilities[capability] {
+		return apperr.New(apperr.CodeVirtualCameraUnavailable, "Helper does not support this camera source. Operator must stop it, then start the helper that matches this aactl build.", false, map[string]any{"capability": capability})
 	}
 	list, err := c.List(ctx, serial)
 	if err != nil {
-		return result, err
+		return err
 	}
 	owned := false
 	for _, screen := range list.Displays {
 		if screen.DisplayID == id {
 			owned = true
 			if screen.Camera != "back" {
-				return result, cameraNotEnabled()
+				return cameraNotEnabled()
 			}
 			break
 		}
 	}
 	if !owned {
-		return result, apperr.New(apperr.CodeDisplayNotFound, "Display is not owned by this helper", false, nil)
+		return apperr.New(apperr.CodeDisplayNotFound, "Display is not owned by this helper", false, nil)
 	}
 	host, ok := c.host.(CameraHost)
 	if !ok {
-		return result, cameraNotEnabled()
+		return cameraNotEnabled()
 	}
 	var uuid [16]byte
 	if _, err = rand.Read(uuid[:]); err != nil {
-		return result, err
+		return err
 	}
 	uuid[6] = (uuid[6] & 15) | 64
 	uuid[8] = (uuid[8] & 63) | 128
-	remote := fmt.Sprintf("/data/local/tmp/aactl-camera-%x-%x-%x-%x-%x.img", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:])
-	file, err := os.CreateTemp("", "aactl-camera-*.img")
-	if err != nil {
-		return result, err
-	}
-	defer func() { returnErr = errors.Join(returnErr, os.Remove(file.Name())) }()
-	_, writeErr := file.Write(data)
-	closeErr := file.Close()
-	if err = errors.Join(writeErr, closeErr); err != nil {
-		return result, err
-	}
+	remote := fmt.Sprintf("/data/local/tmp/aactl-camera-%x-%x-%x-%x-%x%s", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:], extension)
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		returnErr = errors.Join(returnErr, host.RemoveCameraImage(cleanup, serial, remote))
+		returnErr = errors.Join(returnErr, host.RemoveCameraMedia(cleanup, serial, remote))
 	}()
-	if err = host.PushCameraImage(ctx, serial, file.Name(), remote); err != nil {
-		return result, err
+	if err = host.PushCameraMedia(ctx, serial, file.Name(), remote); err != nil {
+		return err
 	}
-	_, err = c.call(ctx, serial, "camera.setImage", map[string]any{"displayId": id, "path": remote}, &result)
-	if err == nil && (result.DisplayID != id || !result.ImageSet) {
-		err = protocolError("Invalid camera image response")
-	}
-	return result, err
+	return apply(remote)
 }

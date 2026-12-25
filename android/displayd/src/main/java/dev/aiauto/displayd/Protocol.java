@@ -15,7 +15,7 @@ import java.util.Set;
 final class Protocol {
     record Request(int id, String method, int width, int height, int dpi, int displayId, String focus, String camera, String path,
             String action, int x, int y, int bitRate, int pointerId, boolean allowWhenLocked,
-            boolean virtualAudio, String audioRoute, int seconds) {}
+            boolean virtualAudio, String audioRoute, int seconds, boolean loop) {}
 
     static final class Failure extends Exception {
         final String code;
@@ -56,6 +56,7 @@ final class Protocol {
                     ? Set.of("id", "method", "displayId", "route") : Set.of("id", "method", "displayId");
             case "display.audioProbe" -> expected = Set.of("id", "method", "displayId", "seconds");
             case "camera.setImage" -> expected = Set.of("id", "method", "displayId", "path");
+            case "camera.setVideo" -> expected = Set.of("id", "method", "displayId", "path", "playback");
             case "display.close", "display.capture" -> expected = Set.of("id", "method", "displayId");
             case "input.motion" -> expected = fields.containsKey("pointerId")
                     ? Set.of("id", "method", "displayId", "action", "x", "y", "pointerId")
@@ -92,6 +93,12 @@ final class Protocol {
             if (!(fields.get("path") instanceof String)) throw invalid();
             path = (String) fields.get("path"); CameraPolicy.path(path);
         }
+        boolean loop = false;
+        if (method.equals("camera.setVideo")) {
+            if (!(fields.get("path") instanceof String) || !(fields.get("playback") instanceof String)) throw invalid();
+            path = (String) fields.get("path"); CameraPolicy.videoPath(path);
+            loop = CameraPolicy.loops((String) fields.get("playback"));
+        }
         String action = "";
         int x = 0, y = 0, pointerId = 0;
         if (method.equals("input.motion")) {
@@ -108,7 +115,7 @@ final class Protocol {
         if (method.equals("display.audioProbe")) seconds = AudioRules.probeSeconds(integer(fields, "seconds"));
         if (fields.containsKey("displayId")) displayId = integer(fields, "displayId");
         return new Request(id, method, width, height, dpi, displayId, focus, camera, path, action, x, y, bitRate, pointerId,
-                allowWhenLocked, virtualAudio, audioRoute, seconds);
+                allowWhenLocked, virtualAudio, audioRoute, seconds, loop);
     }
 
     private static int integer(Map<String, Object> fields, String key) throws Failure {

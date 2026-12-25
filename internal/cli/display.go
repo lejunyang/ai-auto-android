@@ -151,10 +151,22 @@ func (a *App) executeDisplay(ctx context.Context, automation service.Automation,
 
 // executeCamera 只接受操作员本机图片路径，MCP 不注册对应入口。
 func (a *App) executeCamera(ctx context.Context, automation service.Automation, args []string) (any, error) {
-	if len(args) == 0 || args[0] != "set-image" {
-		return nil, usageError("Usage: aactl camera set-image --device SERIAL --display N --image PATH")
+	media := map[string]string{"set-image": "image", "set-video": "video"}
+	if len(args) == 0 || media[args[0]] == "" {
+		return nil, usageError("Usage: aactl camera set-image --device SERIAL --display N --image PATH | set-video --device SERIAL --display N --video PATH [--once]")
 	}
-	options, err := parseNamedOptions(args[1:], optionSpec{allowed: optionSet("device", "display", "image"), required: []string{"device", "display", "image"}})
+	source := media[args[0]]
+	allowed := optionSet("device", "display", source)
+	args = append([]string(nil), args...)
+	if source == "video" {
+		allowed["once"] = true
+		for i, value := range args {
+			if value == "--once" {
+				args[i] = "--once=true"
+			}
+		}
+	}
+	options, err := parseNamedOptions(args[1:], optionSpec{allowed: allowed, required: []string{"device", "display", source}})
 	if err != nil {
 		return nil, err
 	}
@@ -163,11 +175,15 @@ func (a *App) executeCamera(ctx context.Context, automation service.Automation, 
 		return nil, err
 	}
 	if *id == 0 {
-		return nil, usageError("Camera image requires a positive helper-owned display ID.")
+		return nil, usageError("Camera image or video requires a positive helper-owned display ID.")
+	}
+	if once, exists := options["once"]; exists && once != "true" {
+		return nil, usageError("Use --once to play the video a single time and hold its last frame.")
 	}
 	display, ok := automation.(service.DisplayAutomation)
 	if !ok {
 		return nil, usageError("Virtual camera management is unavailable in this service.")
 	}
-	return display.ManageDisplay(ctx, service.DisplayRequest{Command: "camera.set-image", Device: options["device"], DisplayID: *id, Image: options["image"]})
+	return display.ManageDisplay(ctx, service.DisplayRequest{Command: "camera." + args[0], Device: options["device"], DisplayID: *id,
+		Image: options["image"], Video: options["video"], PlayOnce: options["once"] == "true"})
 }

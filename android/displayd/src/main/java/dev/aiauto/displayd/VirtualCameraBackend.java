@@ -18,11 +18,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.Executor;
 
-/** 功能用途：集中封装 VirtualDevice 与虚拟摄像头反射，独占设备、图片和流，不接触任何应用权限。 */
+/** 功能用途：集中封装 VirtualDevice 与虚拟摄像头反射，独占设备、图片或视频画面和流，不接触任何应用权限。 */
 final class VirtualCameraBackend implements AutoCloseable {
     private Object device, camera;
     private final Map<Integer, CameraStream> streams = new LinkedHashMap<>();
+    // 图片与视频互相替换，同一时刻只有一个；generation 在画面每次变化时递增，流据此重传。
     private Bitmap image;
+    private CameraVideo video;
+    private long generation;
     private boolean closed;
     private String cameraId;
     private int deviceId;
@@ -116,8 +119,10 @@ final class VirtualCameraBackend implements AutoCloseable {
         if (closed || !release.acceptsStreams() || !CameraPolicy.acceptsStream(width, height) || streams.size() >= 3) {
             surface.release(); System.err.println("camera stream rejected: closed or outside advertised budget"); return;
         }
-        CameraStream stream = new CameraStream(surface, width, height, this::image, availability::renderFailed);
+        CameraStream stream = new CameraStream(surface, width, height, this::withImage, availability::renderFailed);
         streams.put(id, stream); stream.start();
+        // 唤醒因没人取流而暂停的视频。
+        notifyAll();
     }
     private synchronized void closeStream(int id) {
         CameraStream stream = streams.remove(id);
@@ -125,8 +130,46 @@ final class VirtualCameraBackend implements AutoCloseable {
         notifyAll();
     }
     // 图片由渲染线程在锁内上传到纹理，替换后才能安全回收旧位图。
-    synchronized void withImage(java.util.function.Consumer<Bitmap> consumer) { consumer.accept(image); }
-    private void image(java.util.function.Consumer<Bitmap> consumer) { withImage(consumer); }
+    synchronized void withImage(CameraStream.FrameConsumer consumer) {
+        consumer.accept(video != null ? video.frame() : image, generation);
+    }
+
+    /** 换上新画面并交还旧资源；调用方在锁外关闭旧视频，避免与它的发布回调互相等待。 */
+    private synchronized CameraVideo replace(Bitmap nextImage, CameraVideo nextVideo) throws Protocol.Failure {
+        if (closed) throw nextVideo != null ? CameraPolicy.invalidVideo("camera is closed") : CameraPolicy.invalid("camera is closed");
+        Bitmap previousImage = image; CameraVideo previousVideo = video;
+        image = nextImage; video = nextVideo; generation++;
+        if (previousImage != null) previousImage.recycle();
+        return previousVideo;
+    }
+
+    /** 首帧解码成功后才替换当前画面；失败时原来的图片或视频继续使用。 */
+    Map<String, Object> setVideo(String path, boolean loop) throws Protocol.Failure {
+        CameraPolicy.videoPath(path);
+        CameraVideo next = null;
+        try {
+            var fd = Os.open(path, OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC, 0);
+            long size;
+            try {
+                var stat = Os.fstat(fd); size = stat.st_size;
+                if (!OsConstants.S_ISREG(stat.st_mode) || size < 1 || size > CameraPolicy.MAX_VIDEO_BYTES)
+                    throw CameraPolicy.invalidVideo("video must be a regular file <= 64 MiB");
+                // 播放只用已打开的描述符，立即删除名字，helper 异常退出也不会留下文件。
+                Os.remove(path);
+            } catch (Exception error) { Os.close(fd); throw error; }
+            next = new CameraVideo(fd, size, loop, this, () -> !streams.isEmpty(), () -> generation++);
+            next.start();
+            CameraVideo ready = next;
+            CameraVideo previous = replace(null, ready); next = null;
+            if (previous != null) previous.close();
+            return Protocol.fields("width", ready.width, "height", ready.height, "durationMs", ready.durationMs, "loop", loop);
+        } catch (Protocol.Failure error) { throw error; }
+        catch (Exception error) { throw CameraPolicy.invalidVideo("cannot read transfer file: " + error.getClass().getSimpleName()); }
+        finally {
+            if (next != null) next.close();
+            try { Os.remove(path); } catch (Exception ignored) { /* 正常情况下已经删除。 */ }
+        }
+    }
 
     void setImage(String path) throws Protocol.Failure {
         CameraPolicy.path(path);
@@ -146,11 +189,8 @@ final class VirtualCameraBackend implements AutoCloseable {
                 decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
                 if (decoded == null) throw CameraPolicy.invalid("image decoding failed");
             }
-            synchronized (this) {
-                if (closed) throw CameraPolicy.invalid("camera is closed");
-                Bitmap previous = image; image = decoded; decoded = null;
-                if (previous != null) previous.recycle();
-            }
+            CameraVideo previous = replace(decoded, null); decoded = null;
+            if (previous != null) previous.close();
         } catch (Protocol.Failure error) { throw error; }
         catch (Exception error) { throw CameraPolicy.invalid("cannot read/decode transfer file: " + error.getClass().getSimpleName()); }
         finally {
@@ -164,7 +204,8 @@ final class VirtualCameraBackend implements AutoCloseable {
         var statuses = new java.util.ArrayList<Object>();
         for (var entry : streams.entrySet()) statuses.add(entry.getValue().describe(entry.getKey()));
         Map<String, Object> result = Protocol.fields("cameraId", cameraId, "virtualDeviceId", deviceId, "streams", statuses,
-                "releasePending", release.pending());
+                "releasePending", release.pending(), "source", video != null ? "video" : image != null ? "image" : "none");
+        if (video != null) result.put("video", video.describe());
         result.putAll(availability.describe());
         return result;
     }
@@ -172,7 +213,12 @@ final class VirtualCameraBackend implements AutoCloseable {
 
     void close(long deadline) throws Exception {
         release.close(deadline);
-        synchronized (this) { if (image != null) { image.recycle(); image = null; } }
+        CameraVideo playing;
+        synchronized (this) {
+            if (image != null) { image.recycle(); image = null; }
+            playing = video; video = null; notifyAll();
+        }
+        if (playing != null) playing.close();
         if (cameraService != null) {
             try { cameraService.unlinkToDeath(cameraDeath, 0); }
             catch (java.util.NoSuchElementException ignored) { /* 服务死亡后可能已自动移除监视。 */ }
