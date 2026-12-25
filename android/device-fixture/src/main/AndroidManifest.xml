@@ -22,6 +22,10 @@
             android:canDisplayOnRemoteDevices="true"
             android:exported="true" />
         <activity
+            android:name=".ToneActivity"
+            android:canDisplayOnRemoteDevices="true"
+            android:exported="true" />
+        <activity
             android:name=".ThirdActivity"
             android:exported="false" />
         <activity
