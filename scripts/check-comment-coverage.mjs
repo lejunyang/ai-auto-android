@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const excludedDirectory = /(^|\/)(build|generated|vendor|node_modules|\.gradle)(\/|$)/;
 const excludedFile = /(^|\/)(gradle-wrapper\.properties|[^/]+\.lock)$/;
-const sourceFile = /\.(go|kt|java|js|mjs|ts)$/;
+const sourceFile = /\.(go|kt|java|aidl|js|mjs|ts)$/;
 const gradleScript = /\.gradle\.kts$/;
 const commandScript = /\.(sh|ps1)$/;
 const workflow = /^\.github\/workflows\/[^/]+\.ya?ml$/;
@@ -98,7 +98,7 @@ const commentsFor = (file, content) => {
   }
   if (
     file.endsWith(".go")
-    || /\.(?:js|mjs|ts)$/.test(file)
+    || /\.(?:aidl|js|mjs|ts)$/.test(file)
     || gradleScript.test(file)
   ) {
     return slashComments(content);
@@ -219,6 +219,12 @@ const runSelfTest = () => {
       name: "拒绝只有中文字符串",
       file: "scripts/string-only.mjs",
       content: 'const label = "中文功能用途";\n',
+      valid: false,
+    },
+    {
+      name: "拒绝 AIDL 缺少中文用途注释",
+      file: "sample/ISample.aidl",
+      content: "package sample;\n\ninterface ISample {\n    String status() = 1;\n}\n",
       valid: false,
     },
     {
