@@ -35,6 +35,10 @@ AACTL_ACCEPT_ANDROID_SDK_LICENSE=android-sdk-license make release VERSION=0.1.0
 make release VERSION=0.1.0 BUNDLES=slim DIST_DIR=dist-slim
 ```
 
+App release APK 需要发布签名：`make release` 前设置 `AAA_RELEASE_KEYSTORE_FILE` 等四个环境变量，
+见 [App 发布签名](release-signing.md)。`make android-release-check` 不需要签名，构建未签名的 R8 包，
+扫描零测试入口并打印体积，用于检查裁剪规则。
+
 `make test` 运行协议、Skills、Go 格式、单测和 vet；`make verify` 运行协议与
 Skills smoke、fake ADB 定向测试和工具链元数据检查；`make doctor` 检查本机完整
 工具链。发布器要求新的专属 `DIST_DIR`，不会覆盖已有目录；`SOURCE_DATE_EPOCH` 未设置时

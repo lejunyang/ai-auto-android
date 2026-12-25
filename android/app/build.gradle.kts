@@ -26,9 +26,33 @@ android {
         disable += "QueryAllPackagesPermission"
     }
 
+    // 发布签名只从环境变量读取（CI 由 GitHub Secrets 注入），仓库内不存 keystore 或口令。
+    // 四项缺任何一项时不配置签名：本地 assembleRelease 产出 app-release-unsigned.apk 供裁剪与
+    // 零测试入口扫描使用；正式发布由 scripts/releasebundles 预先检查四项齐全，缺失即失败，
+    // 绝不回退成调试签名，避免用户升级时撞上签名不一致。
+    val releaseSigning = listOf(
+        "AAA_RELEASE_KEYSTORE_FILE",
+        "AAA_RELEASE_KEYSTORE_PASSWORD",
+        "AAA_RELEASE_KEY_ALIAS",
+        "AAA_RELEASE_KEY_PASSWORD",
+    ).associateWith { providers.environmentVariable(it).orNull?.takeIf(String::isNotBlank) }
+    if (releaseSigning.values.all { it != null }) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseSigning.getValue("AAA_RELEASE_KEYSTORE_FILE")!!)
+                storePassword = releaseSigning.getValue("AAA_RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = releaseSigning.getValue("AAA_RELEASE_KEY_ALIAS")
+                keyPassword = releaseSigning.getValue("AAA_RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 裁剪代码、资源裁剪去掉未引用资源；material-icons-extended 中未用到的图标也随之移除。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

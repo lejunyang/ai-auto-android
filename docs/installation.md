@@ -43,10 +43,12 @@ GO=/path/to/go make build VERSION=0.1.0
 ./bin/aactl version --json
 ```
 
-Android App 需要 Android 11 / API 30 及以上。开发用 debug APK 作为约 72.63 MiB 的独立
-`ai-auto-android_<version>_debug.apk` 位于同一 Release，不重复放进各平台包；源码产物位于
-`android/app/build/outputs/apk/debug/app-debug.apk`；它使用调试签名，只能用于
-开发与验证。生产分发前必须配置受控发布签名并重新验证 APK。
+Android App 需要 Android 11 / API 30 及以上。App 作为独立的 `ai-auto-android_<version>.apk`
+位于同一 Release，不重复放进各平台包；它是 R8 裁剪后、用发布者密钥签名的 release 包。
+`v0.0.1` 等早期 Release 发布的是约 72.63 MiB 的 `ai-auto-android_<version>_debug.apk`（调试签名）；
+装过它的设备要先卸载旧 App 再安装新包，卸载会清除 App 内的设置与配对数据。签名配置、
+本地构建签名包和升级说明见 [App 发布签名](release-signing.md)。源码 debug 产物仍位于
+`android/app/build/outputs/apk/debug/app-debug.apk`，只用于开发与验证。
 
 ## 快速开始与无线调试
 

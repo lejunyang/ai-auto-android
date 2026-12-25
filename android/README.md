@@ -25,3 +25,7 @@ Keystore 加密存储，以及受目标包白名单约束的 AccessibilityServic
 ```
 
 Debug APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。
+
+Release 构建开启 R8 代码与资源裁剪。配置了 `AAA_RELEASE_*` 四个签名环境变量时输出已签名的
+`app/build/outputs/apk/release/app-release.apk`，否则输出不可安装的 `app-release-unsigned.apk`；
+详见 [App 发布签名](../docs/release-signing.md)。

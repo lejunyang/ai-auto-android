@@ -16,6 +16,7 @@
 | [安装](installation.md) | 完整包与精简包、ADB 选择、无线调试、源码构建、App 安装 |
 | [MCP 配置](mcp.md) | 客户端配置、远程主机、能力边界 |
 | [开发与验证](development.md) | 工具链、osdk 安装与许可证同意、Windows、发布打包 |
+| [App 发布签名](release-signing.md) | 生成 keystore、配置 4 个 GitHub Secrets、本地签名构建、从调试签名版本升级 |
 | [DD-Remote 改进项设备验收](dd-remote-acceptance.md) | 虚拟屏查看、跟手触摸、H.264、中文输入与界面代号的逐条真机验收 |
 | [参考 DD-Remote 的改进方案](dd-remote-improvement-plan.md) | 与 DD-Remote 的差距、P1-P11 优先级、依赖与许可证要求 |
 | [下一阶段任务](next-phase-tasks.md) | N31-N60 的任务级状态、依赖、并行波次和验收证据；早期记录按时序保留 |
