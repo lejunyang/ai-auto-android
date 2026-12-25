@@ -1593,7 +1593,9 @@ T6 视觉动作类型扩展、T7 OCR、T8 多元素批量操作。
 
 N1–N10 十项维持不做：任意 shell、Instrumentation 进程内能力、`UiWatcher`
 自动关弹窗、安装卸载、模型触发回放、原始触摸注入、Bridge 传截图、
-Root/Shizuku/Device Owner、CLI 编辑录制脚本、MCP 做配对与授权。
+Root/Device Owner、CLI 编辑录制脚本、MCP 做配对与授权。
+Shizuku 原在此列；2026-12-25 决定只放开“用户在手机上启动、查询、停止 displayd”，
+见[规格](../.trae/specs/shizuku-helper-host/spec.md)，作为动作或观察后端仍不做。
 理由见 README 与 `artifacts/uiautomator-gap/` 第 5.3 节，均为 MVP 边界。
 
 ### 待设备验证（缺证据，不是缺口）

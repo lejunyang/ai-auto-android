@@ -296,8 +296,11 @@ BUSY实际触发/人工释放后恢复、两屏同时shutdown及创建失败残�
 
 ### MVP 限制
 
-- 仅支持 Android 11 / API 30 及以上；不支持 Root、Shizuku、Device Owner、
+- 仅支持 Android 11 / API 30 及以上；不支持 Root、Device Owner、
   蓝牙 ADB、互联网远控、OCR 或设备农场。
+- Shizuku 是可选项，只用于用户在“虚拟屏服务”页启动、查询和停止 displayd。App 需要用户在 Shizuku 的
+  授权框里允许；用户服务只有三个无参数方法，拒绝 root 身份，不接受命令、路径或文件，也不经 Bridge、
+  MCP 或 App AI 触发。获授权的 App 理论上可以使用 Shizuku 的全部能力，不需要时请在 Shizuku 里撤销。
 - 直接ADB只提供预定义的类型化命令，不提供任意shell；文件传输、判据与虚拟屏同样受各自边界约束。
 - 录制订阅点击、长按、文本、滚动和窗口变化；由 App 执行器发起的 Back、Home、
   Recents 也会录制。原始触摸、物理系统导航和自由手势不在录制范围内。

@@ -68,6 +68,8 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        // Shizuku 用户服务以 AIDL 描述固定的查询、启动、停止三个方法。
+        aidl = true
     }
 
     packaging {
@@ -79,7 +81,40 @@ android {
     }
 }
 
+// 把同次构建的 displayd APK 放进 assets，手机端启动时使用；它不安装，只作 app_process 的 CLASSPATH。
+abstract class PackageDisplaydHelper : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val helper: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun copyHelper() {
+        val apk = helper.asFileTree.matching { include("*.apk") }.singleFile
+        val target = outputDirectory.file("displayd/aactl-displayd.apk").get().asFile
+        target.parentFile.mkdirs()
+        apk.copyTo(target, overwrite = true)
+    }
+}
+
+val displaydHelper = configurations.dependencyScope("displaydHelper")
+val displaydHelperFiles = configurations.resolvable("displaydHelperFiles") { extendsFrom(displaydHelper.get()) }
+androidComponents {
+    onVariants { variant ->
+        val task = tasks.register<PackageDisplaydHelper>("package${variant.name.replaceFirstChar(Char::uppercase)}DisplaydHelper") {
+            helper.from(displaydHelperFiles)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(task, PackageDisplaydHelper::outputDirectory)
+    }
+}
+
 dependencies {
+    displaydHelper(project(path = ":displayd", configuration = "helperApk"))
+    // 只用于手机端启动 displayd；没有安装或没有授权 Shizuku 时其余功能不受影响。
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
     implementation(platform(libs.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.ktx)

@@ -1,7 +1,7 @@
 # 虚拟显示、焦点策略与主屏息屏
 
 电脑侧 CLI 和 MCP 可通过 shell 身份的 displayd 在后台虚拟屏启动、观察与操作应用。
-helper 的部署、启动与停止仍只由操作员通过 CLI 完成；App Bridge 和 App AI 没有多显示出口。
+helper 的部署、启动与停止只由操作员完成：用 CLI，或在 App 的“虚拟屏服务”页经 Shizuku；MCP、App Bridge 和 App AI 都不能触发。
 虚拟屏不绕过凭据锁，不捕获安全窗口；目标失效不会回退主屏。
 
 可选 `--camera back` 的 VirtualDevice 屏需要操作员先 `display start --virtual-camera`。
@@ -30,6 +30,18 @@ aactl display start --device SERIAL --helper android/displayd/build/outputs/apk/
 产物定位顺序为 --helper PATH、AACTL_DISPLAYD_APK、CLI 同目录的 aactl-displayd.apk。
 显式路径不存在即失败，不换用其它 APK；部署比对本地与设备 SHA-256。helper 脱离启动 shell，
 每次调用独立建立并清理 forward，连接前后核对 shell 属主、进程名与 socket inode/fd 归属。
+
+### 在手机上启动（可选，需要 Shizuku）
+
+不方便用电脑执行 `display start` 时，可在手机上启动 helper：自行安装并启动 Shizuku（shell 身份，
+无线调试或 ADB 均可），打开 App 的“我的 → 虚拟屏服务”，请求授权后点“启动虚拟屏服务”。
+建屏、查看和操作仍在电脑上用 `aactl` 完成，所以电脑仍要能用 ADB 连接手机。
+
+- 手机重启后 Shizuku 与 helper 都要重新启动，App 不做开机自启。
+- 同一发布版本的 App 与 `aactl` 内置同一份 helper，电脑端可直接使用。版本不同时 `display start` 报
+  `DISPLAYD_IDENTITY_MISMATCH`，先在任一端停止再启动即可。
+- 摄像头模式只能由电脑启动和停止；页面会提示。
+- root 身份的 Shizuku 不受支持。
 
 **helper 协议已升为 v2**，公共 CLI 信封与 App Bridge 仍为 1.0。新客户端必须获得策略和
 实际隔离字段，不会把 v1 缺字段当作已隔离，因此拒绝 v1 握手。升级顺序：

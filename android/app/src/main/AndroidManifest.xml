@@ -65,5 +65,13 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="AI automation session runtime with user-visible pause/stop controls" />
         </service>
+        <!-- 配置用途：只有持有系统级权限的 Shizuku（shell 身份）能经此 provider 把 Binder 交给 App；普通应用无法调用。 -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>

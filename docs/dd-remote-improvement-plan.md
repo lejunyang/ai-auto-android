@@ -21,7 +21,7 @@ aaa 的强项（MCP 与 Skills、语义选择器、录制回放、视觉候选�
 | P3 | displayd 输出 H.264 流（MediaCodec 接 VirtualDisplay Surface） | 高 | 中 | P1 | 代码与单测已完成，缺设备验收 |
 | P4 | 虚拟屏中文输入（远程 IME 或 UiAutomation 写焦点输入框），收口 N60.10 | 高 | 中 | displayd | 按批准方案（Bridge 光标处拼接插入）代码与单测已完成，缺设备验收，见[规格](../.trae/specs/virtual-display-text-input/spec.md) |
 | P5 | 截图与层级快照加 generation id，动作绑定观察 | 高 | 低 | 无 | 层级代号与动作核对已完成（CLI/MCP），截图不带代号，缺设备验收 |
-| P6 | 手机端自启 displayd（先试 Shizuku，再评估无线调试自配对） | 很高 | 高 | N35 | 未开始 |
+| P6 | 手机端自启 displayd（先试 Shizuku，再评估无线调试自配对） | 很高 | 高 | N35 | Shizuku 路线已完成并在模拟器上用测试服务端验收，缺真机上的真实 Shizuku；无线调试自配对未开始，见[规格](../.trae/specs/shizuku-helper-host/spec.md) |
 | P7 | 虚拟屏语义快照 | 高 | 中 | App Bridge | 按批准方案（Bridge 按显示快照、锁定时拒绝）代码与单测已完成，缺设备验收，息屏能否读到见验收清单第 7 步，见[规格](../.trae/specs/virtual-display-semantic-snapshot/spec.md) |
 | P8 | App 白名单、主屏泄漏检查、AppOps 敏感权限提醒 | 中 | 中 | P6 | 未开始 |
 | P9 | LICENSE、NOTICE，拆分 README | 中 | 低 | 需要项目所有者选择许可证 | 已完成：所有者选 Apache-2.0；未借用 DD-Remote 代码，暂不需要 NOTICE；README 拆出开发与虚拟屏状态 |
