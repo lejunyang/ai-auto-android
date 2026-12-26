@@ -758,7 +758,7 @@ class RecordingScriptStore private constructor(
             "task.finish" to setOf("summary"),
             RECORDING_GAP_ACTION to setOf("event"),
         )
-        private val GAP_EVENTS = setOf("click", "longClick", "setText")
+        private val GAP_EVENTS = setOf("click", "longClick", "setText") + SYSTEM_GAP_LABELS.keys
         private val SENSITIVE_EXPORT_KEYS = setOf(
             "accesstoken",
             "apikey",

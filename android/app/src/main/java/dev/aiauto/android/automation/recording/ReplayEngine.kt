@@ -323,11 +323,14 @@ class ReplayEngine(
         // 已知缺步的脚本不能执行前半段再停在半路，也不能自行跳过缺口；停用缺口由用户决定。
         val gap = script.steps.indexOfFirst { it.enabled && it.isGap() }
         if (gap >= 0) {
-            return reject(
-                script.steps[gap],
-                "STEP_NOT_RECORDED",
-                "Step ${gap + 1} was not recorded. Record it again, or disable or delete the marker if it is not needed",
-            )
+            val event = script.steps[gap].gapEvent()
+            val message = if (event in SYSTEM_GAP_LABELS) {
+                "Step ${gap + 1} marks a system action ($event) that scripts cannot replay. " +
+                    "Disable or delete the marker if it is not needed"
+            } else {
+                "Step ${gap + 1} was not recorded. Record it again, or disable or delete the marker if it is not needed"
+            }
+            return reject(script.steps[gap], "STEP_NOT_RECORDED", message)
         }
         // 在读取 secret、申请视觉授权或执行任何前缀之前审查完整脚本。新动作默认不可定向。
         if ((gateway.displayId ?: 0) > 0) {

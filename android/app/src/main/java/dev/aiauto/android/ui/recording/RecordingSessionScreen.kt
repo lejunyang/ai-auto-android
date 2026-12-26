@@ -57,6 +57,8 @@ import dev.aiauto.android.R
 import dev.aiauto.android.automation.recording.RecordedStep
 import dev.aiauto.android.automation.recording.RecordingDraft
 import dev.aiauto.android.automation.recording.RecordingStatus
+import dev.aiauto.android.automation.recording.SYSTEM_GAP_LABELS
+import dev.aiauto.android.automation.recording.gapEvent
 import dev.aiauto.android.automation.recording.isGap
 import dev.aiauto.android.ui.components.AppPickerRow
 import dev.aiauto.android.ui.components.DisplayChoices
@@ -626,9 +628,12 @@ internal fun RecordingStepCard(
                     color = AppColors.Muted,
                 )
             }
-            if (step.isGap()) {
+            if (step.enabled && step.isGap()) {
                 Text(
-                    text = stringResource(R.string.recording_gap_step),
+                    text = stringResource(
+                        if (step.gapEvent() in SYSTEM_GAP_LABELS) R.string.recording_gap_system_step
+                        else R.string.recording_gap_step,
+                    ),
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
                     color = androidx.compose.ui.graphics.Color(0xFF9B6419),

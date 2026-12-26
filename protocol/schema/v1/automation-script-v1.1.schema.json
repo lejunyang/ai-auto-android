@@ -309,7 +309,7 @@
       "additionalProperties": false
     },
     "recordingGap": {
-      "description": "Marks a step that was observed during recording but could not be located. Never executable; replay rejects the whole script before any action.",
+      "description": "Marks a step that was observed during recording but could not be located, or a system action that scripts cannot replay. Never executable; while enabled, replay rejects the whole script before any action.",
       "type": "object",
       "required": [
         "type",
@@ -329,7 +329,14 @@
               "enum": [
                 "click",
                 "longClick",
-                "setText"
+                "setText",
+                "notifications",
+                "quickSettings",
+                "dismissNotificationShade",
+                "lockScreen",
+                "powerDialog",
+                "takeScreenshot",
+                "keyboardShortcuts"
               ]
             }
           },

@@ -9,6 +9,8 @@ import dev.aiauto.android.automation.recording.NormalizedBounds
 import dev.aiauto.android.automation.recording.NormalizedPoint
 import dev.aiauto.android.automation.recording.RecordedPredicate
 import dev.aiauto.android.automation.recording.RecordedStep
+import dev.aiauto.android.automation.recording.SYSTEM_GAP_LABELS
+import dev.aiauto.android.automation.recording.gapEvent
 import dev.aiauto.android.automation.recording.isGap
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.doubleOrNull
@@ -177,7 +179,12 @@ class ScriptDryRunEngine(
         step: RecordedStep,
     ): DryRunStepResult {
         if (step.isGap()) {
-            return failed(step, DryRunErrorCode.STEP_NOT_RECORDED, "This step was not recorded")
+            val message = if (step.gapEvent() in SYSTEM_GAP_LABELS) {
+                "Scripts cannot replay this system action"
+            } else {
+                "This step was not recorded"
+            }
+            return failed(step, DryRunErrorCode.STEP_NOT_RECORDED, message)
         }
         val target = step.action.params["target"] as? JsonObject
         if (target?.get("selectorCandidates") != null) {

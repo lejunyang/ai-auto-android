@@ -230,7 +230,7 @@ CLI 的 `--expect-generation` 与 MCP 的 `expectGeneration` 只在电脑端核�
 
 虚拟屏仅允许语义点击、长按、设值、滚动及 `ui.wait`、`ui.assert`。全脚本预检不通过时，
 App 的回放报告含首个不支持步骤的 `stepId`、`attempts:0`、`errorCode:CAPABILITY_UNAVAILABLE`
-及序号，未执行前缀。含启用的 `recording.gap`（录制时没录到的步骤）的脚本在任何显示上都会零动作拒绝，
+及序号，未执行前缀。含启用的 `recording.gap`（录制时没录到的步骤，或脚本不支持的系统操作）的脚本在任何显示上都会零动作拒绝，
 步骤 `errorCode` 为 `STEP_NOT_RECORDED`。该占位只允许出现在脚本 1.1 的步骤里，不是可执行动作。
 等待不把空窗口当作 `notExists`。丢屏或锁屏停止，
 报告标明 `DISPLAY_NOT_FOUND` 或 `DEVICE_LOCKED`。后置验证失败保留已提交动作的 `route`。

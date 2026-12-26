@@ -120,6 +120,8 @@ class StepHumanizerTest {
         assertEquals("这里有一步没录到：点击", gap("click"))
         assertEquals("这里有一步没录到：长按", gap("longClick"))
         assertEquals("这里有一步没录到：输入文本", gap("setText"))
+        assertEquals("脚本不支持的系统操作：打开通知栏", gap("notifications"))
+        assertEquals("脚本不支持的系统操作：锁屏", gap("lockScreen"))
     }
 
     @Test

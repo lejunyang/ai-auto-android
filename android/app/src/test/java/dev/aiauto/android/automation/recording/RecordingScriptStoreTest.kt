@@ -4,6 +4,7 @@ package dev.aiauto.android.automation.recording
  * 测试用途：验证 RecordingScriptStore 的功能契约、失败语义及自动化安全边界。
  */
 
+import dev.aiauto.android.accessibility.model.GlobalAction
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -14,6 +15,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -411,6 +413,35 @@ class RecordingScriptStoreTest {
         assertEquals(valid, store.importScript(store.exportScript(valid)))
         assertThrows(IllegalArgumentException::class.java) { store.save(gap("event" to "click", "text" to "leak")) }
         assertThrows(Exception::class.java) { store.importScript(store.exportScript(gap("event" to "other"))) }
+    }
+
+    @Test
+    fun `every global action during recording still produces a script that can be saved`() {
+        val store = RecordingScriptStore(temporaryFolder.newFolder("global-actions"))
+        var now = 1_000L
+        val machine = RecordingStateMachine(clockMs = { now })
+        machine.start("Global", setOf("com.example"))
+        GlobalAction.entries.forEach { action ->
+            now += 1_000
+            machine.recordGlobalAction(action)
+        }
+
+        val script = machine.finish()
+        store.save(script)
+
+        assertEquals(script, store.get(script.id))
+        assertEquals(script, store.importScript(store.exportScript(script)))
+        assertEquals(GlobalAction.entries.size, script.steps.size)
+        assertEquals(listOf("ui.back", "ui.home", "ui.recents"), script.steps.take(3).map { it.action.type })
+        val markers = script.steps.drop(3)
+        assertTrue(markers.all { it.isGap() && it.waitAfter == null })
+        assertEquals(
+            listOf(
+                "notifications", "quickSettings", "lockScreen", "takeScreenshot",
+                "powerDialog", "dismissNotificationShade", "keyboardShortcuts",
+            ),
+            markers.map { it.action.params.getValue("event").jsonPrimitive.content },
+        )
     }
 
     @Test

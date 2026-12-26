@@ -273,6 +273,24 @@ class ReplayEngineTest {
     }
 
     @Test
+    fun `a system action marker names the action and blocks replay until it is disabled`() {
+        val first = script(clickAction(node())).steps.single()
+        val marker = RecordedStep("marker", action = RecordedAction("recording.gap", buildJsonObject {
+            put("event", JsonPrimitive("notifications"))
+        }))
+        val source = script(first.action).copy(steps = listOf(first, marker))
+        val gateway = FakeGateway(mutableListOf(success(node())))
+        val blocked = engine(gateway).replay(source).steps.single()
+        assertEquals("STEP_NOT_RECORDED", blocked.errorCode)
+        assertTrue(blocked.message, "notifications" in blocked.message.orEmpty())
+        assertTrue(gateway.executed.isEmpty())
+
+        val report = engine(gateway).replay(source.copy(steps = listOf(first, marker.copy(enabled = false))))
+        assertTrue(report.succeeded)
+        assertEquals(1, gateway.executed.size)
+    }
+
+    @Test
     fun `disabled steps are reported as skipped without touching the device`() {
         val first = script(clickAction(node())).steps.single()
         val off = first.copy(

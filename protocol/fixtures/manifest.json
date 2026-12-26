@@ -211,6 +211,45 @@
       }
     },
     {
+      "name": "automation script 1.1 marks a system action that scripts cannot replay",
+      "schema": "automation-script-v1.1.schema.json",
+      "data": {
+        "id": "ec43ff73-c501-4c55-8785-9a812f009c1e",
+        "schemaVersion": "1.1",
+        "revision": 1,
+        "name": "Recording with a missing step",
+        "targetPackages": [
+          "com.example.notes"
+        ],
+        "createdAt": "2026-12-26T01:30:00Z",
+        "updatedAt": "2026-12-26T01:30:00Z",
+        "provenance": "semantic",
+        "requirements": {
+          "minApiLevel": 30,
+          "capabilities": []
+        },
+        "steps": [
+          {
+            "id": "786161ea-3432-48b3-a8c2-a53d9e548aa4",
+            "recordedAtMs": 320,
+            "provenance": "semantic",
+            "enabled": true,
+            "action": {
+              "type": "recording.gap",
+              "params": {
+                "event": "notifications"
+              }
+            },
+            "retry": {
+              "maxAttempts": 2,
+              "backoffMs": 250
+            },
+            "failurePolicy": "stop"
+          }
+        ]
+      }
+    },
+    {
       "name": "automation script 1.1 with visual editing metadata",
       "schema": "automation-script-v1.1.schema.json",
       "data": {
@@ -886,6 +925,46 @@
               "params": {
                 "event": "setText",
                 "text": "must-not-be-stored"
+              }
+            },
+            "retry": {
+              "maxAttempts": 2,
+              "backoffMs": 250
+            },
+            "failurePolicy": "stop"
+          }
+        ]
+      }
+    },
+    {
+      "name": "automation script 1.1 gap rejects an unknown event",
+      "schema": "automation-script-v1.1.schema.json",
+      "expectedError": "oneOf",
+      "data": {
+        "id": "ec43ff73-c501-4c55-8785-9a812f009c1e",
+        "schemaVersion": "1.1",
+        "revision": 1,
+        "name": "Recording with a missing step",
+        "targetPackages": [
+          "com.example.notes"
+        ],
+        "createdAt": "2026-12-26T01:30:00Z",
+        "updatedAt": "2026-12-26T01:30:00Z",
+        "provenance": "semantic",
+        "requirements": {
+          "minApiLevel": 30,
+          "capabilities": []
+        },
+        "steps": [
+          {
+            "id": "786161ea-3432-48b3-a8c2-a53d9e548aa4",
+            "recordedAtMs": 320,
+            "provenance": "semantic",
+            "enabled": true,
+            "action": {
+              "type": "recording.gap",
+              "params": {
+                "event": "volumeUp"
               }
             },
             "retry": {
