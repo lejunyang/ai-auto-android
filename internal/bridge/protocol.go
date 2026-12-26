@@ -173,6 +173,8 @@ func knownProtocolErrorCode(code string) bool {
 		"DEVICE_NOT_FOUND",
 		"MULTIPLE_DEVICES",
 		"DEVICE_UNREACHABLE",
+		apperr.CodeDisplayNotFound,
+		apperr.CodeDeviceLocked,
 		"PERMISSION_DENIED",
 		"CAPABILITY_UNAVAILABLE",
 		"VERSION_INCOMPATIBLE",

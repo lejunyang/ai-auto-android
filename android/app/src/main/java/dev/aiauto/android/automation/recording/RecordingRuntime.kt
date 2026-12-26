@@ -4,10 +4,38 @@ package dev.aiauto.android.automation.recording
  * 功能用途：实现 RecordingRuntime 对应的语义录制、脚本持久化或确定性回放能力。
  */
 
+import android.accessibilityservice.AccessibilityService
+import android.hardware.display.DisplayManager
+import android.util.SparseArray
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 
 import dev.aiauto.android.accessibility.model.GlobalAction
 import dev.aiauto.android.accessibility.model.UiNodeSnapshot
+
+/** API 30–32 仅在系统确认只有主屏时跳过窗口查询，避免点击关窗后丢失事件。 */
+internal fun AccessibilityService.legacyRecordingDisplay(windowId: Int): Int? = runCatching {
+    // 没有窗口的副屏也可能产生事件，窗口表的大小不能用来判断是否单屏。
+    val displays = getSystemService(DisplayManager::class.java)?.displays
+    if (displays?.singleOrNull()?.displayId == Display.DEFAULT_DISPLAY) return Display.DEFAULT_DISPLAY
+    recordingDisplayForWindow(windowId, windowsOnAllDisplays)
+}.getOrNull()
+
+/** 窗口反查只接受唯一匹配，窗口已关或跨屏重复时不接收。 */
+internal fun recordingDisplayForWindow(
+    windowId: Int,
+    windows: SparseArray<out List<AccessibilityWindowInfo>>,
+): Int? {
+    if (windowId < 0) return null
+    var display: Int? = null
+    for (i in 0 until windows.size()) {
+        if (windows.valueAt(i).none { it.id == windowId }) continue
+        if (display != null) return null
+        display = windows.keyAt(i)
+    }
+    return display?.takeIf { it >= 0 }
+}
 
 fun interface RecordingEventSink {
     fun accept(event: RecordingEvent)
@@ -18,35 +46,44 @@ fun interface RecordingEventSink {
 object RecordingRuntime {
     // 进程内只允许一个活动录制接收器，避免多个页面同时消费同一批无障碍事件。
     @Volatile
-    private var sink: RecordingEventSink? = null
+    private var binding: Binding? = null
 
-    fun isListening(): Boolean = sink != null
+    private data class Binding(val sink: RecordingEventSink, val displayId: Int)
 
-    fun attach(eventSink: RecordingEventSink) {
-        check(sink == null || sink === eventSink) {
+    fun isListening(): Boolean = binding != null
+
+    fun isListeningOn(displayId: Int): Boolean = binding?.displayId == displayId
+
+    @Synchronized
+    fun attach(eventSink: RecordingEventSink, displayId: Int = 0) {
+        require(displayId >= 0)
+        val current = binding
+        check(current == null || (current.sink === eventSink && current.displayId == displayId)) {
             "Another recording event sink is already attached"
         }
-        sink = eventSink
+        binding = Binding(eventSink, displayId)
     }
 
+    @Synchronized
     fun detach(eventSink: RecordingEventSink) {
-        if (sink === eventSink) {
-            sink = null
+        if (binding?.sink === eventSink) {
+            binding = null
         }
     }
 
     fun publish(
         event: AccessibilityEvent,
         source: UiNodeSnapshot?,
+        displayId: Int,
         receivedAtMs: Long = System.currentTimeMillis(),
     ) {
-        val currentSink = sink ?: return
+        val currentSink = binding?.takeIf { it.displayId == displayId }?.sink ?: return
         val mapped = AndroidRecordingEventAdapter.map(event, source, receivedAtMs) ?: return
         currentSink.accept(mapped)
     }
 
     fun publishGlobalAction(action: GlobalAction) {
-        sink?.acceptGlobalAction(action)
+        binding?.takeIf { it.displayId == 0 }?.sink?.acceptGlobalAction(action)
     }
 }
 

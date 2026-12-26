@@ -27,6 +27,15 @@ aactl recording replay --device SERIAL \
 aactl bridge close --device SERIAL --json
 ```
 
+## 选择录制屏幕
+
+默认只录主屏。系统存在其它可见显示时，在开始前选择“录制屏幕”，用电脑端显示列表核对编号。
+App 无法验证 helper 归属。API 33+ 按事件显示编号过滤。API 30–32 只有默认显示时直接归主屏，
+有其它显示时按窗口编号反查，查不到或归属有歧义时不收录。
+关屏会停止录制，已录步骤可以保存。显示编号不会写入脚本。
+电脑端用 `recording replay --display N` 指定本次显示，先在目标屏启动应用。
+详见[定屏步骤与错误处理](virtual-display.md#按显示录制和回放)。
+
 ## 当前有效录制范围
 
 映射器包含以下事件到动作的转换：
@@ -43,7 +52,7 @@ aactl bridge close --device SERIAL --json
 接收时转换到与录制开始时间一致的墙钟时间轴。
 
 Back、Home、Recents 由 App 的 Accessibility 执行器成功提交后，会经
-`RecordingRuntime` 进入同一去重状态机。用户通过物理按键或系统导航手势触发的
+`RecordingRuntime` 进入主屏录制的去重状态机。用户通过物理按键或系统导航手势触发的
 全局动作没有可靠 Accessibility 事件，因此不会伪装成已录制步骤。
 
 ## 脚本模型
@@ -74,7 +83,7 @@ App 禁用 Android 备份和设备迁移数据提取。读取时支持从内部�
 - 同一目标的连续文本变化在 1,000 ms 内合并，只保留最后值；
 - 非 `ui.wait` 步骤默认追加“UI 在 300 ms 内保持稳定”的 `waitAfter`；
 - 默认条件超时 5,000 ms；
-- 默认最多执行 2 次，重试间隔 250 ms；
+- 省略显示时默认最多执行 2 次，重试间隔 250 ms。显式定屏只重查状态，不重发动作；
 - 失败策略为 `stop`，可表达 `requestIntervention`。
 
 这些等待通过每 100 ms 重新抓取语义树实现，不按录制时间固定 sleep。
@@ -110,7 +119,7 @@ App 禁用 Android 备份和设备迁移数据提取。读取时支持从内部�
 ```
 
 歧义选择器不会进入坐标回退。当前回放引擎会在执行语义动作前先做
-一次选择器预检；低于阈值或歧义会立即以 `SELECTOR_LOW_CONFIDENCE` 或
+选择器预检。定屏回放允许窗口和目标节点在 2 秒内就绪。低于阈值或歧义会以 `SELECTOR_LOW_CONFIDENCE` 或
 `SELECTOR_AMBIGUOUS` 失败。因此录制脚本当前不会在语义预检失败后自动使用保存
 的坐标。显式 visual/coordinate/manual 来源的 tap、long-click、swipe 另走 N45
 视觉路径，并由 [fresh rebind](../.trae/specs/n47-recording-visual-rebind/spec.md)

@@ -30,15 +30,20 @@ func (a *App) executeRecording(
 		return automation.ListRecordings(ctx, options["device"])
 	case "replay":
 		options, err := parseNamedOptions(args[1:], optionSpec{
-			allowed:  optionSet("device", "script"),
+			allowed:  optionSet("device", "script", "display"),
 			required: []string{"device", "script"},
 		})
 		if err != nil {
 			return nil, err
 		}
+		displayID, err := parseDisplayOption(options)
+		if err != nil {
+			return nil, err
+		}
 		return automation.ReplayRecording(ctx, service.ReplayRecordingRequest{
-			Device:   options["device"],
-			ScriptID: options["script"],
+			Device:    options["device"],
+			ScriptID:  options["script"],
+			DisplayID: displayID,
 		})
 	default:
 		return nil, usageError(

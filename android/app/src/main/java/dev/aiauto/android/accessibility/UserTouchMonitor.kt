@@ -8,6 +8,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -28,13 +29,14 @@ internal data class AutomationNodeIdentity(
     val resourceId: String?,
     val className: String?,
     val bounds: UiBounds,
+    val displayId: Int = 0,
 ) {
     fun isStrong(): Boolean =
         !uniqueId.isNullOrBlank() ||
             nodeIdentityHash != 0
 
     fun matches(other: AutomationNodeIdentity): Boolean {
-        if (packageName != other.packageName || windowId != other.windowId) {
+        if (displayId != other.displayId || packageName != other.packageName || windowId != other.windowId) {
             return false
         }
         if (uniqueId != null || other.uniqueId != null) {
@@ -52,6 +54,8 @@ internal data class LegacyInteractionSignal(
     val packageName: String,
     val eventTimeMs: Long,
     val sourceIdentity: AutomationNodeIdentity?,
+    // 关窗后可能仍有事件显示编号，但已经没有可匹配自动动作的节点。
+    val displayId: Int = sourceIdentity?.displayId ?: Display.DEFAULT_DISPLAY,
 )
 
 internal data class AutomationActionToken(
@@ -59,7 +63,7 @@ internal data class AutomationActionToken(
 )
 
 internal class UserTouchMonitor(
-    private val notifyUserTouch: (String) -> Boolean,
+    private val notifyUserTouch: (String, Int) -> Boolean,
     private val currentSessionId: (String) -> Long? = { null },
     private val sdkInt: Int = Build.VERSION.SDK_INT,
     private val nowMs: () -> Long = SystemClock::uptimeMillis,
@@ -85,6 +89,7 @@ internal class UserTouchMonitor(
         sourceIdentity: AutomationNodeIdentity,
         eventBudgets: Map<Int, Int>,
         timeoutMs: Long = EXPECTED_EVENT_TIMEOUT_MS,
+        allowScrollRenewal: Boolean = false,
     ): AutomationActionToken? {
         if (
             !sourceIdentity.isStrong() ||
@@ -93,21 +98,28 @@ internal class UserTouchMonitor(
             return null
         }
         clearExpiredActionLocked()
-        if (expectedAction != null) {
-            return null
-        }
         val monitoredBudgets = eventBudgets
             .filterKeys { it in LEGACY_INTERACTION_EVENT_TYPES }
             .filterValues { it > 0 }
         if (monitoredBudgets.isEmpty()) {
             return null
         }
+        val session = currentSessionId(sourceIdentity.packageName)
+        // SCROLLED 预算是上限，列表每轮可能只发一次。仅同一会话、同屏同节点的连续滚动
+        // 可以替换已提交的剩余额度；新令牌不继承旧预算，也不能抢占仍在执行的动作。
+        expectedAction?.let { previous ->
+            if (!allowScrollRenewal || previous.lifecycle != AutomationActionLifecycle.COMMITTED ||
+                previous.sessionId != session || !previous.sourceIdentity.matches(sourceIdentity) ||
+                monitoredBudgets.keys.singleOrNull() != AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+                previous.remainingEventBudgets.keys.singleOrNull() != AccessibilityEvent.TYPE_VIEW_SCROLLED
+            ) return null
+        }
         val startedAtMs = nowMs()
         val token = AutomationActionToken(nextToken++)
         expectedAction = ExpectedAutomationAction(
             token = token,
             sourceIdentity = sourceIdentity,
-            sessionId = currentSessionId(sourceIdentity.packageName),
+            sessionId = session,
             remainingEventBudgets = monitoredBudgets.toMutableMap(),
             startedAtMs = startedAtMs,
             expiresAtMs = startedAtMs + timeoutMs,
@@ -119,10 +131,12 @@ internal class UserTouchMonitor(
         source: AccessibilityNodeInfo,
         eventBudgets: Map<Int, Int>,
         timeoutMs: Long = EXPECTED_EVENT_TIMEOUT_MS,
+        displayId: Int? = null,
         action: () -> Boolean,
     ): Boolean {
-        val identity = source.toAutomationNodeIdentity() ?: return false
-        val token = armAutomationAction(identity, eventBudgets, timeoutMs) ?: return false
+        val identity = source.toAutomationNodeIdentity(displayId) ?: return false
+        val token = armAutomationAction(identity, eventBudgets, timeoutMs, allowScrollRenewal = displayId != null)
+            ?: return false
         return try {
             action().also { accepted ->
                 if (accepted) {
@@ -138,6 +152,11 @@ internal class UserTouchMonitor(
     }
 
     fun requiresStrictAttribution(): Boolean = true
+
+    /** 只观察原有归因期限，不提前释放或接管其他动作的事件预算。 */
+    @Synchronized
+    internal fun hasPendingAction(): Boolean =
+        expectedAction?.let { nowMs() <= it.expiresAtMs } == true
 
     /**
      * 判断给定事件预算里是否有本监视器真正会观察的事件类型。
@@ -168,13 +187,13 @@ internal class UserTouchMonitor(
     }
 
     fun abortAutomationAction(token: AutomationActionToken): Boolean {
-        val pendingPackage = synchronized(this) {
+        val pending = synchronized(this) {
             val expected = expectedAction?.takeIf { it.token == token } ?: return false
             expectedAction = null
-            expected.pendingSignals.firstOrNull()?.packageName
+            expected.pendingSignals.firstOrNull()
         }
-        if (pendingPackage != null) {
-            notifyUserTouch(pendingPackage)
+        if (pending != null) {
+            notifyUserTouch(pending.packageName, pending.displayId)
         }
         return true
     }
@@ -190,23 +209,31 @@ internal class UserTouchMonitor(
             return false
         }
         val source = event.source
-        val identity = try {
-            source?.toAutomationNodeIdentity()
-        } finally {
-            source?.recycleSafely()
-        }
-        return onLegacyInteraction(
+        val signal = try {
+            // API 33 起优先采用事件里的显示编号，关窗后仍可识别原显示。
+            val eventDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                sdkInt >= Build.VERSION_CODES.TIRAMISU
+            ) {
+                event.displayId.takeIf { it >= 0 }
+            } else {
+                null
+            }
+            val displayId = eventDisplay ?: source.sourceDisplayOrDefault()
             LegacyInteractionSignal(
                 eventType = event.eventType,
                 packageName = packageName,
                 eventTimeMs = event.eventTime,
-                sourceIdentity = identity,
-            ),
-        )
+                sourceIdentity = source?.toAutomationNodeIdentity(displayId),
+                displayId = displayId,
+            )
+        } finally {
+            source?.recycleSafely()
+        }
+        return onLegacyInteraction(signal)
     }
 
     fun onLegacyInteraction(signal: LegacyInteractionSignal): Boolean {
-        // 只有会话、窗口、节点身份、事件预算和生命周期全部匹配时，事件才归因给自动化动作。
+        // 会话、显示、窗口、节点身份、事件预算和生命周期必须全部匹配。
         val automationEvent = synchronized(this) {
             clearExpiredActionLocked()
             val expected = expectedAction
@@ -214,6 +241,8 @@ internal class UserTouchMonitor(
                 expected == null ||
                 !expected.matches(signal, currentSessionId(signal.packageName))
             ) {
+                // 同包另一屏的操作不能抢走当前动作的触摸预算。锁内只清理刚检查过的动作。
+                if (expected?.sourceIdentity?.displayId == signal.displayId) expectedAction = null
                 false
             } else {
                 when (expected.lifecycle) {
@@ -231,16 +260,19 @@ internal class UserTouchMonitor(
         if (automationEvent) {
             return false
         }
-        val handled = notifyUserTouch(signal.packageName)
-        clearAutomationActions()
-        return handled
+        return notifyUserTouch(signal.packageName, signal.displayId)
     }
 
-    private fun AccessibilityNodeInfo.toAutomationNodeIdentity(): AutomationNodeIdentity? {
+    // 未知来源沿用主屏规则，不能凭包名或窗口编号判成某个虚拟屏。
+    private fun AccessibilityNodeInfo?.sourceDisplayOrDefault(): Int =
+        this?.window?.displayId?.takeIf { it >= 0 } ?: Display.DEFAULT_DISPLAY
+
+    private fun AccessibilityNodeInfo.toAutomationNodeIdentity(displayId: Int?): AutomationNodeIdentity? {
         val packageName = packageName?.toString()?.takeIf(String::isNotBlank) ?: return null
         val screenBounds = Rect()
         getBoundsInScreen(screenBounds)
         return AutomationNodeIdentity(
+            displayId = displayId ?: sourceDisplayOrDefault(),
             packageName = packageName,
             windowId = windowId,
             uniqueId = if (
@@ -284,6 +316,7 @@ internal class UserTouchMonitor(
     ) {
         fun matches(signal: LegacyInteractionSignal, currentSessionId: Long?): Boolean =
             sessionId == currentSessionId &&
+                signal.displayId == sourceIdentity.displayId &&
                 signal.eventType in remainingEventBudgets &&
                 signal.eventTimeMs in startedAtMs..expiresAtMs &&
                 signal.sourceIdentity?.let(sourceIdentity::matches) == true

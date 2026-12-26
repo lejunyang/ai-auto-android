@@ -66,7 +66,7 @@ ADB 授权，不要求安装 Android App。
 - 类型化点按、滑动、长按、滚动、拖拽/有限手势、受限ASCII文本与21键白名单；
 - 应用启动/停止、deeplink与独立的设备/IME控制；各入口开放范围不同，MCP不开放所有CLI动作；
 - check wait/assert/scroll-until及判据求值；只新增的文件push/pull（有传输前存在性检查及TOCTOU限制）；
-- API33+ helper虚拟屏，焦点策略及显示0见下节；等待/视觉/Bridge等尚无多显示支持。
+- API33+ helper虚拟屏，焦点策略及显示0见下节。
 
 所有设备操作都要求 `--device SERIAL`。子进程使用可执行文件加参数数组，
 没有用户可控的 shell 字符串，也没有任意 shell 接口。直接后端得到的是像素、
@@ -76,7 +76,9 @@ UIAutomator XML 或坐标，不提供Accessibility选择器或语义录制脚本
 
 CLI 的 `display` 与可选 `--display` 在直接 ADB 后端上增加 shell 身份辅助进程。
 APK 只作 `app_process` 的 CLASSPATH，不安装、不申请权限。helper部署/启停只有CLI，
-MCP提供独立风险门下的四种管理，以及带displayId的三种观察/七类既有动作/判据/视觉工具；Bridge选择器动作不接多显示。
+MCP提供独立风险门下的四种管理，以及带displayId的三种观察、七类直连动作、判据和视觉工具。
+Bridge 选择器动作及文本写入也支持指定显示。电脑侧核对归属与界面代号，App 按请求创建固定显示的无障碍后端，
+共用语义快照的锁屏与白名单规则。LAN 无法核实 helper 归属，拒绝正数显示动作。
 虚拟屏需要 API33+；API33 至 35 模拟器已做设备验证，真机/OEM 尚待验收。
 
 ```text
@@ -179,6 +181,17 @@ Android Bridge -> AccessibilityRuntime -> 重新获取当前窗口 -> 执行 -> 
 ProviderSessionPlanner才创建有界视觉observation、向Provider发送图像/上下文，验证包、图像摘要、
 候选和有效期后执行，并重新观察。临时图片副本与lease在finally清零/关闭；
 不能把通用parser接受某动作等同于App AI风险策略已放行。
+
+会话从首页到前台服务、引擎、历史使用固定的显示编号，缺省主屏。电脑核对 helper 归属、
+建屏、把应用启动到副屏并最终关屏。手机上的 AI 只观察和操作已打开的应用，不管理显示，
+不在副屏启动应用，也不能在副屏发送全局动作。P6 仍仅启动、查询、停止服务。
+系统公开的演示显示列表可能包含外接屏，App 无法核对归属，需用户对照电脑确认编号。
+
+副屏语义读取经 `snapshotOnDisplay` 和白名单窗口选择，动作经 `executeOnDisplay`。
+会话代次、包名和显示一起约束授权截图，取图、几何、视觉复核与动作后观察均锁定同一屏。
+窗口过渡只重读，下一动作先等上一动作触摸归因结束。用户触摸按包名与来源屏匹配，
+来源不明归主屏。副屏被接管时暂停，丢屏、手机锁屏或熄屏、目标持续离开时停止。
+历史只增加执行屏幕，不保存模型输出或截图。详见[本轮规格](../.trae/specs/virtual-display-app-session/spec.md)。
 
 ### 4. 录制与回放
 

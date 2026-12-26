@@ -239,6 +239,8 @@ func bridgeSetTextSchema() json.RawMessage {
 		"required":["device","text"],
 		"properties":{
 			"device":` + deviceSchema() + `,
+			"displayId":` + displayIDSchema() + `,
+			"expectGeneration":` + generationSchema() + `,
 			"text":{"type":"string","minLength":1,"maxLength":10000},
 			"package":` + packageSchema() + `,
 			"resourceId":{"type":"string","minLength":1,"maxLength":512},

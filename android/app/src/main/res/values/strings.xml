@@ -4,4 +4,12 @@
     <string name="app_name">AI 安卓自动化</string>
     <string name="accessibility_service_label">AI 安卓自动化执行服务</string>
     <string name="accessibility_service_description">仅在你选择的目标应用中读取界面结构并执行你发起的自动化操作。不会记录或上传密码、验证码和支付内容。</string>
+    <!-- 录制仅能识别系统显示编号，不能替电脑侧 helper 核验归属。 -->
+    <string name="record_display_label">录制屏幕</string>
+    <string name="record_display_primary">主屏</string>
+    <string name="record_display_other">显示 %1$d</string>
+    <string name="record_display_note">无法确认哪些屏幕由虚拟屏服务创建，请核对编号。来源屏幕不明的操作不会录入。</string>
+    <string name="record_display_unavailable">显示 %1$d 不可用，请重新选择录制屏幕。</string>
+    <string name="record_display_stopped">显示 %1$d 已关闭，录制已停止。可保存已录步骤。</string>
+    <string name="record_display_no_steps">显示 %1$d 已关闭，录制已停止。尚未录到操作。</string>
 </resources>

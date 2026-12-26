@@ -76,6 +76,11 @@ fun RecordingHost(
             onFinish = viewModel::finish,
             onCancel = exitRecording,
             onBack = exitRecording,
+            secondaryDisplayIds = uiState.secondaryDisplayIds,
+            selectedDisplayId = uiState.selectedDisplayId,
+            displayUnavailable = uiState.displayUnavailable,
+            displayRemoved = recording.displayRemoved,
+            onSelectDisplay = viewModel::selectDisplay,
         )
 
         RecordingDestination.DETAIL -> {

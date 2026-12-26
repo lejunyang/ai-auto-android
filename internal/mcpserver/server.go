@@ -164,6 +164,7 @@ type screenRecordOutput struct {
 // bridgeSetTextInput 是桥侧文本输入的入参。
 // 没有字符集限制，理由见 bridgeSetTextSchema。
 type bridgeSetTextInput struct {
+	service.BridgeActionOptions
 	Device      string `json:"device"`
 	Text        string `json:"text"`
 	Package     string `json:"package,omitempty"`
@@ -612,7 +613,7 @@ func newServer(
 			"Unlike android_action_execute with ui.setText, this accepts any Unicode including " +
 			"Chinese, because it does not go through the ADB input text shell escaping. " +
 			"Requires an established bridge session. Locate the element by resourceId " +
-			"(most reliable), description, or matchText.",
+			"(most reliable), description, or matchText." + bridgeTargetNote,
 		InputSchema:  bridgeSetTextSchema(),
 		Annotations:  actionAnnotations(),
 		OutputSchema: bridgeSetTextOutputSchema(),
@@ -621,7 +622,7 @@ func newServer(
 		_ *mcp.CallToolRequest,
 		input bridgeSetTextInput,
 	) (*mcp.CallToolResult, bridgeSetTextOutput, error) {
-		raw, err := automation.BridgeSetText(ctx, service.BridgeTextRequest{
+		raw, err := input.BridgeActionOptions.SetText(ctx, automation, service.BridgeTextRequest{
 			Device:      input.Device,
 			Text:        input.Text,
 			Package:     input.Package,
@@ -630,7 +631,7 @@ func newServer(
 			MatchText:   input.MatchText,
 		})
 		if err != nil {
-			return nil, bridgeSetTextOutput{}, err
+			return nil, bridgeSetTextOutput{}, bridgeActionError(input.BridgeActionOptions, err)
 		}
 		var output bridgeSetTextOutput
 		// App 侧应答的字段集合由桥协议决定，可能多于这里声明的三个；

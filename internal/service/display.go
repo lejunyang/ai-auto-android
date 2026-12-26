@@ -211,6 +211,20 @@ func (s *Service) observeDisplay(ctx context.Context, r ObserveRequest) (Observe
 	return copy.Observe(ctx, r)
 }
 
+// confirmDisplay 在判据和 Bridge 动作返回前复核归属，避免把关闭中的空屏误报为成功。
+func (s *Service) confirmDisplay(ctx context.Context, device string, id *int) error {
+	if id == nil || *id == 0 {
+		return nil
+	}
+	if *id < 0 || *id > 2147483647 {
+		return invalid("Invalid display ID.")
+	}
+	if s.displays == nil {
+		return unavailable("virtual display actions")
+	}
+	return s.displays.RequireDisplay(ctx, device, *id)
+}
+
 func (s *Service) targetDisplay(ctx context.Context, device string, id int) (DirectBackend, error) {
 	if id < 0 || id > 2147483647 {
 		return nil, apperr.New(apperr.CodeDisplayNotFound, "Expected non-negative display ID.", false, nil)
@@ -219,13 +233,8 @@ func (s *Service) targetDisplay(ctx context.Context, device string, id int) (Dir
 		return nil, unavailable("virtual display actions")
 	}
 	// 零值明确指向主屏，不能向只管理虚拟屏的 helper 查询归属。
-	if id > 0 {
-		if s.displays == nil {
-			return nil, unavailable("virtual display actions")
-		}
-		if err := s.displays.RequireDisplay(ctx, device, id); err != nil {
-			return nil, err
-		}
+	if err := s.confirmDisplay(ctx, device, &id); err != nil {
+		return nil, err
 	}
 	target := s.displayTarget(id)
 	if target == nil {

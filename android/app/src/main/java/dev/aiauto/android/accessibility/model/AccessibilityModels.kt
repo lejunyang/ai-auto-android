@@ -251,6 +251,8 @@ sealed interface AccessibilityCommand {
         val direction: ScrollDirection,
         val target: NodeTarget? = null,
         val amount: Double = 0.8,
+        // 会话对整屏滚动也要约束包名。此字段仅供本地执行，不从协议读取。
+        val expectedPackage: String? = null,
     ) : AccessibilityCommand
 
     data class Tap(
@@ -517,6 +519,8 @@ enum class AccessibilityErrorCode {
     TARGET_PACKAGES_NOT_CONFIGURED,
     PACKAGE_NOT_ALLOWED,
     WINDOW_UNAVAILABLE,
+    /** 显示已移除，不能按暂时无窗口处理。 */
+    DISPLAY_NOT_FOUND,
     /** 凭据锁定期间拒绝读取虚拟屏，可在用户解锁后重试。 */
     DEVICE_LOCKED,
     SNAPSHOT_FAILED,

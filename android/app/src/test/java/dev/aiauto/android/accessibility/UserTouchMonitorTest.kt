@@ -7,8 +7,12 @@ package dev.aiauto.android.accessibility
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.InputDevice
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 
 import dev.aiauto.android.accessibility.model.UiBounds
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -16,8 +20,136 @@ import org.junit.Test
 
 class UserTouchMonitorTest {
     @Test
+    fun `event display without source is still passed to user takeover`() {
+        val notifications = mutableListOf<Pair<String, Int>>()
+        val monitor = UserTouchMonitor(
+            notifyUserTouch = { pkg, display -> notifications.add(pkg to display) },
+        )
+        val unknown = signal(AccessibilityEvent.TYPE_VIEW_CLICKED, null)
+        assertTrue(monitor.onLegacyInteraction(unknown.copy(displayId = 8)))
+        assertTrue(monitor.onLegacyInteraction(unknown))
+        assertEquals(listOf(TARGET_PACKAGE to 8, TARGET_PACKAGE to 0), notifications)
+    }
+
+    @Test
+    fun `legacy event display uses its source window and defaults to primary after closure`() {
+        val displays = mutableListOf<Int>()
+        val monitor = UserTouchMonitor(
+            notifyUserTouch = { _, display -> displays.add(display) },
+            sdkInt = 32,
+        )
+        val window = mockk<AccessibilityWindowInfo>()
+        every { window.displayId } returns 7
+        val source = mockk<AccessibilityNodeInfo>(relaxed = true)
+        every { source.window } returns window
+        every { source.packageName } returns TARGET_PACKAGE
+        val event = mockk<AccessibilityEvent>()
+        every { event.packageName } returns TARGET_PACKAGE
+        every { event.source } returns source
+        every { event.eventType } returns AccessibilityEvent.TYPE_VIEW_CLICKED
+        every { event.eventTime } returns 100L
+        assertTrue(monitor.onAccessibilityEvent(event))
+        every { source.window } returns null
+        assertTrue(monitor.onAccessibilityEvent(event))
+        assertEquals(listOf(7, 0), displays)
+    }
+
+    @Test
+    fun `touch on another display during dispatch does not discard an armed signal`() {
+        val click = AccessibilityEvent.TYPE_VIEW_CLICKED
+        val target = identity().copy(displayId = 4)
+        val displays = mutableListOf<Int>()
+        val monitor = UserTouchMonitor(
+            notifyUserTouch = { _, display -> displays.add(display) },
+            nowMs = { 100L },
+        )
+        val token = checkNotNull(monitor.armAutomationAction(target, eventBudgets(click)))
+        assertFalse(monitor.onLegacyInteraction(signal(click, target)))
+        // 直接输入来自主屏，随后虚拟屏动作被平台拒绝，两次都必须按原屏通知接管。
+        assertTrue(monitor.onLegacyInteraction(signal(click, identity())))
+        assertTrue(monitor.abortAutomationAction(token))
+        assertEquals(listOf(0, 4), displays)
+    }
+
+    @Test
+    fun `same package interaction on another display preserves the pending automatic click`() {
+        val click = AccessibilityEvent.TYPE_VIEW_CLICKED
+        for ((session, other) in listOf(4 to 0, 0 to 4, 4 to 7)) {
+            var notifications = 0
+            val monitor = UserTouchMonitor(
+                notifyUserTouch = { pkg, display ->
+                    assertEquals(TARGET_PACKAGE, pkg)
+                    assertEquals(other, display)
+                    notifications++
+                    false
+                },
+                nowMs = { 100L },
+            )
+            val target = identity().copy(displayId = session)
+            val token = checkNotNull(monitor.armAutomationAction(target, eventBudgets(click)))
+            assertTrue(monitor.commitAutomationAction(token))
+
+            // 同包另一屏的事件应通知运行时判断接管，不能删掉本屏仍在途的点击回执。
+            assertFalse(monitor.onLegacyInteraction(signal(click, target.copy(displayId = other))))
+            assertEquals(1, notifications)
+            assertTrue(monitor.hasPendingAction())
+            assertFalse(monitor.onLegacyInteraction(signal(click, target)))
+            assertFalse(monitor.hasPendingAction())
+            assertEquals(1, notifications)
+        }
+    }
+
+    @Test
+    fun `replay readiness observes attribution without consuming its budget`() {
+        var now = 100L
+        val monitor = UserTouchMonitor(notifyUserTouch = { _, _ -> error("Unexpected user touch") }, nowMs = { now })
+        val click = AccessibilityEvent.TYPE_VIEW_CLICKED
+        val target = identity().copy(displayId = 4)
+        val token = checkNotNull(monitor.armAutomationAction(target, eventBudgets(click)))
+        assertTrue(monitor.hasPendingAction())
+        assertTrue(monitor.commitAutomationAction(token))
+        assertTrue(monitor.hasPendingAction())
+        assertFalse(monitor.onLegacyInteraction(signal(click, target)))
+        assertFalse(monitor.hasPendingAction())
+        checkNotNull(monitor.armAutomationAction(target, eventBudgets(click), timeoutMs = 100L))
+        now = 200
+        assertTrue(monitor.hasPendingAction())
+        now++
+        assertFalse(monitor.hasPendingAction())
+    }
+
+    @Test
+    fun `unknown event display after window closes matches only the legacy primary action`() {
+        for (display in listOf(null, 4)) {
+            var notifications = 0
+            val monitor = UserTouchMonitor(
+                notifyUserTouch = { _, _ -> notifications++; true },
+                sdkInt = 32,
+                nowMs = { 100L },
+            )
+            val window = mockk<AccessibilityWindowInfo>()
+            every { window.displayId } returns (display ?: 0)
+            val node = mockk<AccessibilityNodeInfo>(relaxed = true)
+            every { node.packageName } returns TARGET_PACKAGE
+            every { node.windowId } returns 7
+            every { node.window } returns window
+            val event = mockk<AccessibilityEvent>()
+            every { event.packageName } returns TARGET_PACKAGE
+            every { event.source } returns node
+            every { event.eventType } returns AccessibilityEvent.TYPE_VIEW_CLICKED
+            every { event.eventTime } returns 100L
+
+            assertTrue(monitor.runAttributedAction(node, eventBudgets(event.eventType), displayId = display) { true })
+            // 点击已关闭弹窗，事件仍有原节点与窗口编号，但系统不能再读取窗口的显示编号。
+            every { node.window } returns null
+            assertEquals(display != null, monitor.onAccessibilityEvent(event))
+            assertEquals(if (display == null) 0 else 1, notifications)
+        }
+    }
+
+    @Test
     fun `api 34 configuration uses view events without observing raw touchscreen BitsUT`() {
-        val monitor = UserTouchMonitor(notifyUserTouch = { true }, sdkInt = 34)
+        val monitor = UserTouchMonitor(notifyUserTouch = { _, _ -> true }, sdkInt = 34)
         val flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
             AccessibilityServiceInfo.FLAG_SEND_MOTION_EVENTS or
             AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
@@ -45,7 +177,7 @@ class UserTouchMonitorTest {
     @Test
     fun `api 33 configuration adds view events and clears raw motion sources BitsUT`() {
         val flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-        val monitor = UserTouchMonitor(notifyUserTouch = { true }, sdkInt = 33)
+        val monitor = UserTouchMonitor(notifyUserTouch = { _, _ -> true }, sdkInt = 33)
 
         val configuration = monitor.configuration(
             eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
@@ -65,7 +197,7 @@ class UserTouchMonitorTest {
     fun `api 33 notifies for unattributed view event BitsUT`() {
         var notifications = 0
         val monitor = UserTouchMonitor(
-            notifyUserTouch = {
+            notifyUserTouch = { _, _ ->
                 notifications += 1
                 true
             },
@@ -87,7 +219,7 @@ class UserTouchMonitorTest {
     fun `package and event type alone cannot suppress legacy user interaction BitsUT`() {
         var notifications = 0
         val monitor = UserTouchMonitor(
-            notifyUserTouch = {
+            notifyUserTouch = { _, _ ->
                 notifications += 1
                 true
             },
@@ -117,7 +249,7 @@ class UserTouchMonitorTest {
     fun `matching node event is consumed only within its event budget BitsUT`() {
         var notifications = 0
         val monitor = UserTouchMonitor(
-            notifyUserTouch = {
+            notifyUserTouch = { _, _ ->
                 notifications += 1
                 true
             },
@@ -153,7 +285,7 @@ class UserTouchMonitorTest {
     @Test
     fun `event set remains attributed until each expected type is consumed BitsUT`() {
         val monitor = UserTouchMonitor(
-            notifyUserTouch = { true },
+            notifyUserTouch = { _, _ -> true },
             sdkInt = 33,
             nowMs = { 100L },
         )
@@ -188,7 +320,7 @@ class UserTouchMonitorTest {
 
     @Test
     fun `weak node identity cannot arm legacy attribution BitsUT`() {
-        val monitor = UserTouchMonitor(notifyUserTouch = { true }, sdkInt = 33)
+        val monitor = UserTouchMonitor(notifyUserTouch = { _, _ -> true }, sdkInt = 33)
 
         val token = monitor.armAutomationAction(
             sourceIdentity = identity(resourceId = "").copy(
@@ -207,6 +339,32 @@ class UserTouchMonitorTest {
     }
 
     @Test
+    fun `next virtual scroll can replace only a committed budget for the same node`() {
+        val monitor = UserTouchMonitor(notifyUserTouch = { _, _ -> true }, nowMs = { 100L })
+        val first = identity().copy(displayId = 3)
+        val budget = mapOf(AccessibilityEvent.TYPE_VIEW_SCROLLED to 3)
+        fun renew(source: AutomationNodeIdentity) =
+            monitor.armAutomationAction(source, budget, allowScrollRenewal = true)
+        val token = checkNotNull(monitor.armAutomationAction(first, budget))
+        assertEquals(null, renew(first))
+        assertTrue(monitor.commitAutomationAction(token))
+        assertEquals(null, monitor.armAutomationAction(first, budget))
+        assertEquals(null, renew(first.copy(displayId = 4)))
+        assertEquals(null, renew(first.copy(windowId = 9)))
+        val next = checkNotNull(renew(first))
+        assertFalse(monitor.abortAutomationAction(token))
+        assertTrue(monitor.commitAutomationAction(next))
+    }
+
+    @Test
+    fun `identical controls on different displays still signal user interaction`() {
+        val virtual = identity().copy(displayId = 7)
+        assertMismatchedSourceNotifies(virtual)
+        assertMismatchedSourceNotifies(identity(), virtual)
+        assertMismatchedSourceNotifies(identity().copy(uniqueId = "same"), virtual.copy(uniqueId = "same"))
+    }
+
+    @Test
     fun `different source event cannot consume automation expectation BitsUT`() {
         assertMismatchedSourceNotifies(
             identity(
@@ -220,7 +378,7 @@ class UserTouchMonitorTest {
     fun `stale token cannot abort a newer automation action BitsUT`() {
         var notifications = 0
         val monitor = UserTouchMonitor(
-            notifyUserTouch = {
+            notifyUserTouch = { _, _ ->
                 notifications += 1
                 true
             },
@@ -267,7 +425,7 @@ class UserTouchMonitorTest {
         var sessionId = 1L
         var notifications = 0
         val monitor = UserTouchMonitor(
-            notifyUserTouch = {
+            notifyUserTouch = { _, _ ->
                 notifications += 1
                 true
             },
@@ -299,7 +457,7 @@ class UserTouchMonitorTest {
     fun `failed action attributes pending matching signal to user BitsUT`() {
         var notifications = 0
         val monitor = UserTouchMonitor(
-            notifyUserTouch = {
+            notifyUserTouch = { _, _ ->
                 notifications += 1
                 true
             },
@@ -329,7 +487,7 @@ class UserTouchMonitorTest {
         var nowMs = 100L
         var notifications = 0
         val monitor = UserTouchMonitor(
-            notifyUserTouch = {
+            notifyUserTouch = { _, _ ->
                 notifications += 1
                 true
             },
@@ -357,10 +515,13 @@ class UserTouchMonitorTest {
         assertEquals(1, notifications)
     }
 
-    private fun assertMismatchedSourceNotifies(signalIdentity: AutomationNodeIdentity) {
+    private fun assertMismatchedSourceNotifies(
+        signalIdentity: AutomationNodeIdentity,
+        expectedIdentity: AutomationNodeIdentity = identity(),
+    ) {
         var notifications = 0
         val monitor = UserTouchMonitor(
-            notifyUserTouch = {
+            notifyUserTouch = { _, _ ->
                 notifications += 1
                 true
             },
@@ -369,7 +530,7 @@ class UserTouchMonitorTest {
         )
         val token = checkNotNull(
             monitor.armAutomationAction(
-                sourceIdentity = identity(),
+                sourceIdentity = expectedIdentity,
                 eventBudgets = eventBudgets(AccessibilityEvent.TYPE_VIEW_CLICKED),
             ),
         )

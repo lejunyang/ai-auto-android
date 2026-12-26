@@ -333,10 +333,16 @@ type RecordingRequirements struct {
 	Capabilities []string `json:"capabilities"`
 }
 
-// ReplayRecordingRequest 标识明确设备和待回放脚本。
+// ReplayRecordingRequest 的显示编号仅绑定本次调用，省略时沿用旧版回放。
 type ReplayRecordingRequest struct {
-	Device   string `json:"device"`
-	ScriptID string `json:"scriptId"`
+	Device    string `json:"device"`
+	ScriptID  string `json:"scriptId"`
+	DisplayID *int   `json:"displayId,omitempty"`
+}
+
+// 定屏调用要求独立扩展，旧后端不得接收缺失显示条件的回放请求。
+type displayReplayBridge interface {
+	DisplayReplay(context.Context, string, int, string) (json.RawMessage, error)
 }
 
 // ReplayRecordingResult 汇总脚本回放状态、人工接管需求和步骤结果。
@@ -720,7 +726,21 @@ func (s *Service) ReplayRecording(
 	if s.bridge == nil {
 		return ReplayRecordingResult{}, unavailable("recording replay")
 	}
-	raw, err := s.bridge.Replay(ctx, request.Device, request.ScriptID)
+	var raw json.RawMessage
+	var err, displayErr error
+	if id := request.DisplayID; id != nil {
+		if err := s.confirmDisplay(ctx, request.Device, id); err != nil {
+			return ReplayRecordingResult{}, err
+		}
+		backend, ok := s.bridge.(displayReplayBridge)
+		if !ok {
+			return ReplayRecordingResult{}, apperr.New(apperr.CodeCapabilityMissing, "The bridge cannot replay on a specific display.", false, nil)
+		}
+		raw, err = backend.DisplayReplay(ctx, request.Device, *id, request.ScriptID)
+		displayErr = s.confirmDisplay(ctx, request.Device, id)
+	} else {
+		raw, err = s.bridge.Replay(ctx, request.Device, request.ScriptID)
+	}
 	if err != nil {
 		return ReplayRecordingResult{}, err
 	}
@@ -742,7 +762,33 @@ func (s *Service) ReplayRecording(
 		)
 	}
 	result.Device = request.Device
+	if request.DisplayID != nil && (!result.Succeeded || displayErr != nil) {
+		return ReplayRecordingResult{}, displayReplayFailure(*request.DisplayID, result, displayErr)
+	}
 	return result, nil
+}
+
+// 关屏后保留 App 报告，避免归属复核覆盖停步位置，或把已经提交的步骤改写成失败。
+func displayReplayFailure(id int, result ReplayRecordingResult, displayErr error) error {
+	details := map[string]any{"displayId": id, "report": result}
+	code, message := apperr.CodeActionFailed, "Recording replay failed on the requested display."
+	if displayErr != nil {
+		check := apperr.Protocol(displayErr)
+		code, message = check.Code, check.Message
+	}
+	if !result.Succeeded && len(result.Steps) > 0 {
+		last := result.Steps[len(result.Steps)-1]
+		details["stepId"] = last.StepID
+		if last.Message != "" {
+			message = last.Message
+		}
+		// 步骤内部错误码多于 CLI 稳定错误码，仅透出能作为顶层错误的子集。
+		switch last.ErrorCode {
+		case apperr.CodeDisplayNotFound, apperr.CodeDeviceLocked, apperr.CodeCapabilityMissing, apperr.CodeActionNotAllowed:
+			code = last.ErrorCode
+		}
+	}
+	return apperr.New(code, message, false, details)
 }
 
 func invalidRecordingList() error {

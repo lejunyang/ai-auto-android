@@ -357,7 +357,7 @@ func (a *App) automationService(client *adb.Client) (service.Automation, error) 
 	if err != nil {
 		return nil, err
 	}
-	return service.New(client, bridgeService), nil
+	return service.NewWithDisplays(client, vdisplay.New(client), bridgeService), nil
 }
 
 func (a *App) serveMCP(ctx context.Context) error {

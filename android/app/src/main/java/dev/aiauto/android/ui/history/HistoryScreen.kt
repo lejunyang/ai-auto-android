@@ -59,6 +59,7 @@ import dev.aiauto.android.automation.session.history.SessionHistoryStore
 import dev.aiauto.android.ui.components.HistoryLoadState
 import dev.aiauto.android.ui.components.TagChip
 import dev.aiauto.android.ui.components.TagTone
+import dev.aiauto.android.ui.components.displayLabel
 import dev.aiauto.android.ui.components.produceHistoryRecords
 import dev.aiauto.android.ui.theme.AppColors
 import java.time.Instant
@@ -268,10 +269,7 @@ fun HistoryScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TagChip(
-                            text = if (record.needsAttention) stringResource(R.string.history_filter_attention) else stringResource(R.string.history_filter_done),
-                            tone = if (record.needsAttention) TagTone.WARNING else TagTone.SUCCESS,
-                        )
+                        HistoryStatusTag(record)
                         Text(
                             text = "${record.stepCount} 步",
                             fontSize = 12.sp,
@@ -280,6 +278,10 @@ fun HistoryScreen(
                     }
                     Text(
                         text = "目标应用：${record.targetPackage}",
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        text = stringResource(R.string.session_display_label, displayLabel(record.displayId)),
                         fontSize = 13.sp,
                     )
                     Text(
@@ -318,32 +320,35 @@ fun HistoryScreen(
     }
 }
 
+/** 主动停止或安全停机独立于成功，详情与列表保持一致。 */
+@Composable
+private fun HistoryStatusTag(record: SessionHistoryRecord) {
+    when {
+        record.needsAttention -> TagChip(stringResource(R.string.history_filter_attention), tone = TagTone.WARNING)
+        record.phase == SessionPhase.Stopped -> TagChip(record.statusLabel)
+        else -> TagChip(stringResource(R.string.history_filter_done), tone = TagTone.SUCCESS)
+    }
+}
+
 /**
  * 单条历史记录卡片：按原型 .card.skill-list-card 单列宽卡。
  * 顶部 row between = 左状态 tag + 右 chevron；h3 标题固定「自动化任务」；
- * p 状态说明（已完成/需处理）；底部 small muted 元信息「目标包名 · 时间 · N 步」。
+ * 状态说明区分已完成、需处理和已停止，底部展示执行屏幕、目标包名、时间和步数。
  */
 @Composable
 private fun HistoryRecordCard(
     record: SessionHistoryRecord,
     onClick: () -> Unit,
 ) {
-    val tone = when {
-        record.needsAttention -> TagTone.WARNING
-        else -> TagTone.SUCCESS
+    val statusDesc = when {
+        record.needsAttention -> stringResource(R.string.history_status_attention_desc)
+        record.phase == SessionPhase.Stopped -> stringResource(R.string.session_history_stopped)
+        else -> stringResource(R.string.history_status_done_desc)
     }
-    // 状态标签固定显示"已完成"/"需处理"，不使用 record.statusLabel（可能为"失败"等）。
-    val statusLabel = if (record.needsAttention) {
-        stringResource(R.string.history_filter_attention)
-    } else {
-        stringResource(R.string.history_filter_done)
-    }
-    val statusDesc = if (record.needsAttention) {
-        stringResource(R.string.history_status_attention_desc)
-    } else {
-        stringResource(R.string.history_status_done_desc)
-    }
+    val display = displayLabel(record.displayId)
     val meta = buildString {
+        append(display)
+        append(" · ")
         append(record.targetPackage)
         append(" · ")
         append(formatTime(record.endTimeMs))
@@ -370,7 +375,7 @@ private fun HistoryRecordCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TagChip(text = statusLabel, tone = tone)
+                HistoryStatusTag(record)
                 Icon(
                     imageVector = Icons.Default.ChevronRight,
                     contentDescription = stringResource(R.string.skills_view_steps),

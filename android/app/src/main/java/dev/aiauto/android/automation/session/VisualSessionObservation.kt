@@ -6,9 +6,9 @@ package dev.aiauto.android.automation.session
 
 import android.content.Context
 import android.hardware.display.DisplayManager
-import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
+import dev.aiauto.android.accessibility.model.AccessibilityErrorCode
 import dev.aiauto.android.accessibility.model.AccessibilityResult
 import dev.aiauto.android.accessibility.model.AccessibilityScreenshot
 import dev.aiauto.android.accessibility.model.UiBounds
@@ -28,9 +28,13 @@ import dev.aiauto.android.observe.visual.VisualProposalRequest
 import dev.aiauto.android.observe.visual.VisualProposalService
 import dev.aiauto.android.observe.visual.VisualResult
 import dev.aiauto.android.observe.visual.VisualScreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal class SessionImageUnavailable : IllegalStateException("这块屏暂时无法截图。")
 
 internal data class VisualCaptureGeometry(
     val screen: VisualScreen,
@@ -38,22 +42,28 @@ internal data class VisualCaptureGeometry(
 )
 
 /** 生产几何提供者把当前旋转平面转换为自然屏幕尺寸，并保留窗口实际 crop。 */
-internal class AndroidVisualCaptureGeometryProvider(context: Context) {
+internal class AndroidVisualCaptureGeometryProvider(
+    context: Context,
+    private val displayId: Int = 0,
+) {
     private val applicationContext = context.applicationContext
-    private val windowManager = applicationContext
-        .getSystemService(WindowManager::class.java)
-    private val displayManager = applicationContext
-        .getSystemService(DisplayManager::class.java)
 
     fun capture(
         hierarchy: UiNodeSnapshot,
         screenshot: AccessibilityScreenshot,
     ): VisualCaptureGeometry {
-        val currentBounds = windowManager.maximumWindowMetrics.bounds
-        val rotation = when (
-            displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
-                ?: Surface.ROTATION_0
-        ) {
+        val display = applicationContext.getSystemService(DisplayManager::class.java)?.getDisplay(displayId)
+        val currentBounds = if (displayId == 0) {
+            applicationContext.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        } else {
+            if (display?.isValid != true) throw displayClosed(displayId)
+            val size = android.graphics.Point()
+            @Suppress("DEPRECATION")
+            display.getRealSize(size)
+            if (size.x <= 0 || size.y <= 0 || !display.isValid) throw displayClosed(displayId)
+            android.graphics.Rect(0, 0, size.x, size.y)
+        }
+        val rotation = when (display?.rotation ?: Surface.ROTATION_0) {
             Surface.ROTATION_90 -> 90
             Surface.ROTATION_180 -> 180
             Surface.ROTATION_270 -> 270
@@ -176,6 +186,7 @@ internal class VisualSessionObservationFactory(
             ),
         )
     },
+    private val displayId: Int = 0,
     private val now: () -> Instant = Instant::now,
     private val observationId: () -> String = { UUID.randomUUID().toString() },
 ) {
@@ -192,20 +203,66 @@ internal class VisualSessionObservationFactory(
             ?: throw SessionFailureException(
                 "Visual observation is not authorized for the active session.",
             )
-        if (!isAuthorizationActive(authorization)) {
+        if (authorization.displayId != displayId || !isAuthorizationActive(authorization)) {
             throw SessionFailureException(
                 "Visual observation authorization is no longer active.",
             )
         }
+        captureOnce(targetPackage, hierarchy, authorization)?.let { return it }
+
+        // 截图回调也可能跨过关窗。丢弃过渡帧，原授权及原层级恢复后才重新取图。
+        var retry: VisualSessionObservationLease? = null
+        try {
+            withTimeoutOrNull(WINDOW_TRANSITION_MS) {
+                while (retry == null) {
+                    delay(WINDOW_POLL_MS)
+                    if (!isAuthorizationActive(authorization)) {
+                        throw SessionFailureException("本次截图授权已失效。")
+                    }
+                    val root = currentSnapshot(targetPackage).sessionWindow(displayId, targetPackage) ?: continue
+                    if (root != hierarchy) throw SessionFailureException("截图期间页面发生了变化。")
+                    retry = captureOnce(targetPackage, hierarchy, authorization)
+                }
+            } ?: throw targetAbsent(displayId)
+            return checkNotNull(retry).also { retry = null }
+        } finally {
+            // 取消或超时可能和注册图像同时发生，只有交给调用方的凭据继续存活。
+            retry?.close()
+        }
+    }
+
+    /** 仅副屏窗口过渡返回空值，授权与敏感内容拒绝不能重试。 */
+    private suspend fun captureOnce(
+        targetPackage: String,
+        hierarchy: UiNodeSnapshot,
+        authorization: ScreenshotAuthorization,
+    ): VisualSessionObservationLease? {
         val screenshot = when (val result = screenshotCapture(targetPackage)) {
-            is AccessibilityResult.Failure -> throw SessionFailureException(result.error.message)
+            is AccessibilityResult.Failure -> {
+                val code = result.error.code
+                if (displayId > 0) {
+                    if (code.isWindowTransition()) return null
+                    if (code == AccessibilityErrorCode.DISPLAY_NOT_FOUND || code == AccessibilityErrorCode.DEVICE_LOCKED) {
+                        throw displayFailure(code, displayId)
+                    }
+                    if (code == AccessibilityErrorCode.SCREENSHOT_NOT_SUPPORTED ||
+                        code == AccessibilityErrorCode.SCREENSHOT_FAILED
+                    ) {
+                        // 仅规划阶段可退为同屏语义观察，仍须确认授权与目标没有变化。
+                        val fresh = currentSnapshot(targetPackage).sessionWindow(displayId, targetPackage) ?: return null
+                        if (isAuthorizationActive(authorization) && fresh == hierarchy) throw SessionImageUnavailable()
+                    }
+                }
+                throw SessionFailureException(result.error.message)
+            }
             is AccessibilityResult.Success -> result.value
         }
         try {
-            val verifiedHierarchy = when (val result = currentSnapshot(targetPackage)) {
-                is AccessibilityResult.Failure ->
-                    throw SessionFailureException(result.error.message)
-
+            val result = currentSnapshot(targetPackage)
+            val verifiedHierarchy = if (displayId > 0) {
+                result.sessionWindow(displayId, targetPackage) ?: return null
+            } else when (result) {
+                is AccessibilityResult.Failure -> throw SessionFailureException(result.error.message)
                 is AccessibilityResult.Success -> result.value
             }
             if (verifiedHierarchy.packageName != targetPackage) {

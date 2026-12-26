@@ -75,7 +75,8 @@ hello.capabilities.focusIsolation:false，不能依赖 isolated 保护主屏输�
 API33/34 已在模拟器上验收：API34 的 isolated 不影响主屏，API33 点虚拟屏输入框会让输入法出现在主屏。
 真机/OEM、硬件键盘仍未验收。
 
-isolated 虚拟屏没有输入法，只能用按键注入支持的受限 ASCII 文本；中文与 IME 输入未接入。
+isolated 虚拟屏没有输入法。直连 `action text` 只支持受限 ASCII。已配对的 Bridge
+可用 `bridge set-text --display N` 向可编辑节点写入中文，整框替换，不要求输入法。
 BACK 直接作用于应用，在根页面会退出，**不会先收键盘**。steal 下输入法会服务虚拟屏，
 本机实测第一次 BACK 收键盘且保留根页面。不要将一种策略的 BACK 行为用于另一种策略。
 
@@ -90,6 +91,7 @@ BACK 直接作用于应用，在根页面会退出，**不会先收键盘**。st
 | display list / status | 每屏返回 displayId、尺寸、focus、focusIsolated；status 另含凭据锁、显示组与保活诊断 |
 | display close | --display N；只能关闭 helper 拥有的正整数显示，销毁其上内容 |
 | observe screenshot / hierarchy | 可选 --display N；截图须 --output PATH |
+| bridge action / bridge set-text | 可选 --display N 与 --expect-generation GENERATION，需要已配对的 App Bridge |
 | action tap / swipe / long-press / scroll / drag / multi-tap / path-gesture / text / key / launch / deeplink | 在原参数外接受 --display N |
 | check wait / assert / scroll-until | 可选 --display N；判据与滚动只作用于该屏 |
 | assist | `--display N` 在浏览器实时查看并人工操作该屏（helper 支持时为 H.264，否则 JPEG），见[浏览器人工操作](assist.md) |
@@ -122,6 +124,78 @@ aactl display stop --device SERIAL --json
 不带目标显示的旧 argv 逐字保持，普通 hierarchy 读的是**活动窗口**，可能是虚拟屏，
 不能据此认定主屏内容。无显示编号的缺文件错误仍是历史问题，未在本次修复。
 坐标必须来自目标屏最新层级或截图，每步后重新观察；失败时不能去掉显示参数重试。
+
+## 按显示操作控件
+
+在 App 启用无障碍、允许目标包并通过 `bridge open` 配对。检查 `bridge info` 中
+`action.execute.displayId` 可用，旧版缺失时电脑报 `CAPABILITY_UNAVAILABLE`，不提交动作。
+将下例的 N 替换为实际编号，GENERATION 替换为刚从同一显示读取的代号。
+
+~~~bash
+aactl observe semantic --device SERIAL --display N --json
+aactl bridge action --device SERIAL --display N --expect-generation GENERATION --action '{"type":"ui.click","params":{"target":{"packageName":"dev.aiauto.fixture","selectorCandidates":[{"strategy":"resourceId","value":"dev.aiauto.fixture:id/click_target","weight":1,"required":true}]}}}' --json
+aactl observe semantic --device SERIAL --display N --json
+aactl bridge set-text --device SERIAL --display N --expect-generation GENERATION --resource-id dev.aiauto.fixture:id/text_input --text '中文' --json
+aactl observe semantic --device SERIAL --display N --json
+~~~
+
+- 省略显示沿用旧的窗口与活动根规则。显式 0 只查主屏。正数提交前与返回前均核对 helper 归属，未知或已关闭报 `DISPLAY_NOT_FOUND`。提交后关屏不代表动作被撤销。
+- `s1-` 代号要求显式显示，重读该屏默认深度的语义快照。使用 `h1-` 则重读层级。漂移报 `OBSERVATION_STALE`，零提交。核对与执行间界面仍可能变化，执行后须重新观察。
+- 虚拟屏支持 `ui.click`、`ui.longClick`、`ui.setText`、`ui.scroll`、`ui.scrollIntoView`、`ui.nodeAction`、`ui.selectText`、`ui.setProgress`、`ui.scrollToPosition` 和 Bridge 既有定向手势。多列表时用 `container` 指明滚动容器。节点手势后备和多指续接逐批指定同一屏。
+- 仅在 `bridge action` 显式指定显示时，`ui.tap` 和 `ui.swipe` 按 v1 整像素坐标解析。省略显示时旧解析器要求 `visualTarget`。这两个手势未加入 MCP 的 Bridge 白名单。
+- 提交前拒绝凭据锁定和非白名单。正数不允许全局动作、按键、`ime.show` 或剪贴板。LAN 没有可核验的 helper 归属，正数动作会被拒绝。
+- 点击成功后，关窗、跳页或切换应用不会改变 App 的提交回执。回执不含新界面的内容。请重新观察同一显示验证效果，窗口过渡时只重读状态，避免重复点击。
+- [API 35 实测](../.trae/specs/virtual-display-semantic-actions/progress.md)使用普通虚拟屏和夹具。steal 仍可能打断主屏焦点。定向 Bridge 动作在真机、API 33/34、虚拟摄像头屏未验。
+
+## 在手机上让 AI 操作副屏
+
+1. 先在电脑上创建显示，运行 `aactl display list --device SERIAL --json` 核对编号。
+   在电脑上用 `aactl action launch --device SERIAL --display N --package dev.aiauto.fixture --activity .MainActivity --json`
+   打开示例应用。把 N 换成实际编号，操作其他应用时换用相应包名和入口。应用可能复用已有任务。
+2. 在手机上配置模型和无障碍，允许目标应用。回到“助理”，在任务输入区选“显示 N”再发起任务。
+   默认主屏。只有系统列出有效的公共演示副屏时才出现选项。这里使用
+   `DisplayManager.DISPLAY_CATEGORY_PRESENTATION`，排除私有、无效和主屏显示。
+   外接显示器也可能入列，**App 无法核对归属**。请与电脑核对，失效后必须主动重选。
+3. 核对会话页的屏幕、目标应用与本次截图授权，再开始。手机上的 AI 不建屏、不关屏、
+   不在副屏启动应用，也不能在副屏用返回、主页、最近任务等全局操作。会话与历史都显示执行屏幕。
+4. 副屏只观察该屏的白名单窗口。截图默认关闭。授权后仍检查目标和敏感内容，平台无法提供该屏图像时，
+   只有在同屏语义快照与授权仍有效时才按语义规划，绝不取主屏图像。风险确认要求保持不变。
+5. 在主屏使用同一应用不打断副屏任务。在副屏手动操作目标应用可暂停任务。来源无法判断的事件按主屏处理。
+   可以通过会话页、悬浮窗或通知停止。手机锁屏或熄屏、关闭副屏、目标应用持续离开都会停止会话。
+   关窗与跳页允许短暂过渡，最多等待 2 秒，只重读，不重发已提交动作。
+
+见[手机端会话验收记录](../.trae/specs/virtual-display-app-session/progress.md)。App 内 AI 不调用电脑的显示管理能力。
+
+## 按显示录制和回放
+
+在 App 的技能页选择录制新技能。只有主屏时页面保持原样。系统还列出其它显示时，
+可在“录制屏幕”中选择一个编号，默认主屏。这里列出系统向 App 开放的显示，无法确认
+哪些由 helper 创建，请先用 `aactl display list --device SERIAL --json` 核对。开始后不能换屏。
+API 33+ 取事件显示编号。API 30–32 只有默认显示时，事件直接归主屏，窗口刚关闭也能录入。
+有其它显示时按窗口编号反查，查不到或归属有歧义的事件会被丢弃，请保存前核对步骤。
+录制屏关闭会停止接收事件，已录步骤仍可结束并保存。
+
+回放前在 App 中人工审核脚本，确保已配对、设备已解锁、目标包在允许列表内。以下以
+夹具为例，`N` 取当前 helper 返回的正整数，UUID 换成此次审核的脚本。
+
+~~~bash
+aactl recording list --device SERIAL --json
+aactl action launch --device SERIAL --display N --package dev.aiauto.fixture --activity .MainActivity --json
+aactl observe semantic --device SERIAL --display N --json
+aactl recording replay --device SERIAL --display N --script 123e4567-e89b-42d3-a456-426614174000 --json
+aactl observe semantic --device SERIAL --display N --json
+~~~
+
+- 编号只在本次调用生效，重建后重新获取。显式 `--display 0` 指定主屏，省略保留旧的活动窗口规则。
+  缺少 `recording.replay.displayId` 返回 `CAPABILITY_UNAVAILABLE`。不要删除选项重试。
+- 虚拟屏支持语义点击、长按、设值、滚动、等待及断言。应用启停、全局动作、视觉及纯坐标步骤
+  会在任何动作发生前被拒绝。用电脑预先启动目标应用，返回请录页面内按钮。
+- 定屏操作前最多等 2 秒，让白名单窗口、目标节点与上一动作事件就绪。条件按脚本超时轮询。
+  只重读状态，每步至多提交一次。锁屏、显示移除或条件失败时中止。失败检查
+  `error.details.stepId` 与 `error.details.report.steps`。后置条件失败可能已有动作生效，
+  关屏或归属复核失败也无法撤销动作。先重新观察，避免重复提交。
+- LAN 拒绝正数回放。MCP 的 `android_recording_replay` 仍要求人工确认且不执行。
+  [API 35 验收记录](../.trae/specs/virtual-display-recording-replay/progress.md)仅覆盖普通模拟器显示。
 
 ## MCP 工具与参数
 
@@ -160,8 +234,10 @@ android_visual_target_propose 与 android_visual_action_execute 接受正整数 
 虚拟屏的取证用该屏层级与 helper 截图，执行前重新取证比对，再用 input -d N 执行并检查该屏确有变化，
 route 为 adb-display-input；落点被输入法或弹层盖住时返回 CANDIDATE_INVALID，显示旋转时返回 SCREEN_INVALID。
 
-其它观察与 Bridge 工具仍拒绝 displayId；不得通过删除参数改向主屏。Bridge 的 Unicode 文本工具
-也不能作为虚拟屏中文输入的替代。拖拽、连击、折线与深链的 --display 只在 CLI。app.stop、device.sleep/wake 不因目标显示而获准。
+`android_bridge_action` 与 `android_bridge_set_text` 接受可选 `displayId` 和 `expectGeneration`。
+显式 null 拒绝。前者仍只允许 ui.click、ui.longClick、ui.scrollIntoView、ui.nodeAction，
+后者按选择器写入 Unicode。其它观察与 Bridge 工具仍拒绝 displayId，失败不得去掉参数改向主屏。
+拖拽、连击、折线与深链的 --display 只在 CLI。app.stop、device.sleep/wake 不因目标显示而获准。
 
 示例 tools/call 的 name 与 arguments：
 
@@ -207,7 +283,7 @@ helper 每 2 秒向虚拟屏电源组上报活动，只能保住已唤醒的组�
 只能额外检查 Display.getState()，不能保证发现所有组休眠黑帧。SECURE 窗口仍由系统遮黑。
 
 已在主屏运行的应用再向虚拟屏启动时，整个任务可能移过去，不自动另开实例。
-观察和输入失败不提供主屏回退；App AI 原有的凭据锁暂停边界保持。
+观察和输入失败不提供主屏回退。手机熄屏时 App AI 的主屏会话暂停，副屏会话停止。
 
 ### 锁屏后继续运行（操作员显式开启）
 
@@ -313,14 +389,14 @@ CLI 的 AACTL_ADB_PATH 指向实际 adb.exe；Git Bash 先 export MSYS_NO_PATHCO
 
 ## 状态摘要
 
-以下内容从根 README 移来，未改动。
+以下内容从根 README 移来，已同步 Bridge 动作范围。
 
 `N` 使用 create 返回的编号。按显示的层级是窗口列表，`format=uiautomator-windows-xml`；
 普通层级读取的是活动窗口，虚拟屏有焦点时可能返回虚拟屏内容。凭据锁定拒绝取帧；
 组休眠后必须关闭重建，其上应用内容会销毁。已在主屏运行的应用向虚拟屏启动会整体
 移过去。API33 无法查询显示组唤醒状态，真机/OEM 兼容性尚未验收。
 MCP 已提供四个虚拟屏管理工具，以及带 displayId 的截图/层级/语义观察、七类既有动作、判据与视觉工具；
-helper 启停仍只有 CLI，App Bridge 尚无多显示出口。focus 默认 isolated，保护主屏输入，
+Bridge 选择器动作和文本写入也可指定显示。App 录制、CLI 脚本回放和 App 内 AI 会话支持选屏。focus 默认 isolated，保护主屏输入，
 但虚拟屏没有输入法且主屏息屏时读不到层级；steal 可息屏挂机，会打断主屏输入法。
 API33 两策略均无法隔离；0 明确主屏且不要求 helper。isolated 的 BACK 直接作用于应用，
 空屏返回 DISPLAY_EMPTY；无窗口输出返回 WINDOWS_UNAVAILABLE。helper 协议已升 v2，

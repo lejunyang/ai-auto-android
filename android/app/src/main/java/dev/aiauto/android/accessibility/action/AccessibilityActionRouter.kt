@@ -54,6 +54,9 @@ interface AccessibilityNodeSession : AutoCloseable {
 }
 
 interface AccessibilityActionBackend {
+    /** 显式目标在整个请求内固定，null 保留原有窗口来源。 */
+    val displayId: Int? get() = null
+
     fun validateTarget(expectedPackage: String?): AccessibilityResult<Unit>
 
     fun openNodeSession(expectedPackage: String?): AccessibilityResult<AccessibilityNodeSession>
@@ -112,11 +115,18 @@ class AccessibilityActionRouter(
     },
 ) {
     fun execute(command: AccessibilityCommand): AccessibilityResult<ActionExecution> {
+        // 平台全局接口无法指定显示。先拒绝，避免查询节点、聚焦输入或写入剪贴板。
+        if ((backend.displayId ?: 0) > 0 && !command.supportsVirtualDisplay()) {
+            return failure(
+                code = AccessibilityErrorCode.ACTION_NOT_SUPPORTED,
+                message = "This action cannot target a virtual display",
+            )
+        }
         val expectedPackage = when (command) {
             is AccessibilityCommand.Click -> command.target.packageName
             is AccessibilityCommand.LongClick -> command.target.packageName
             is AccessibilityCommand.SetText -> command.target.packageName
-            is AccessibilityCommand.Scroll -> command.target?.packageName
+            is AccessibilityCommand.Scroll -> command.expectedPackage ?: command.target?.packageName
             is AccessibilityCommand.Tap -> command.expectedPackage
             is AccessibilityCommand.Swipe -> command.expectedPackage
             is AccessibilityCommand.Navigate -> null
@@ -146,6 +156,7 @@ class AccessibilityActionRouter(
             is AccessibilityResult.Success -> Unit
         }
 
+        // 成功提交的动作本身就可能关窗或切换应用。不能用新界面否定提交，显示归属由电脑端复核。
         return when (command) {
             is AccessibilityCommand.Click -> executeClick(command.target)
             is AccessibilityCommand.LongClick -> executeLongClick(command)
@@ -185,6 +196,23 @@ class AccessibilityActionRouter(
         }
     }
 
+    /** 新增命令必须显式判断能否定向；通用节点动作也不能借道操作剪贴板。 */
+    private fun AccessibilityCommand.supportsVirtualDisplay(): Boolean = when (this) {
+        is AccessibilityCommand.Navigate, is AccessibilityCommand.PressKey,
+        AccessibilityCommand.ImeShow, is AccessibilityCommand.Clipboard,
+        is AccessibilityCommand.ClipboardSet -> false
+        is AccessibilityCommand.PerformNodeAction ->
+            action != NodeAction.COPY && action != NodeAction.CUT && action != NodeAction.PASTE
+        is AccessibilityCommand.Click, is AccessibilityCommand.LongClick,
+        is AccessibilityCommand.SetText, is AccessibilityCommand.Scroll,
+        is AccessibilityCommand.ScrollIntoView, is AccessibilityCommand.SelectText,
+        is AccessibilityCommand.SetProgress, is AccessibilityCommand.ScrollToPosition,
+        is AccessibilityCommand.Tap, is AccessibilityCommand.Swipe,
+        is AccessibilityCommand.Drag, is AccessibilityCommand.MultiTap,
+        is AccessibilityCommand.Pinch, is AccessibilityCommand.Rotate,
+        is AccessibilityCommand.TwoFingerScroll, is AccessibilityCommand.PathGesture -> true
+    }
+
     private fun executeClick(target: NodeTarget): AccessibilityResult<ActionExecution> {
         // 每次执行都从最新快照重新匹配节点；失败时按节点手势、坐标回退的受控顺序降级。
         val attempt = performNodeAction(target, NodeAction.CLICK)
@@ -197,12 +225,14 @@ class AccessibilityActionRouter(
                     point = attempt.match.node.bounds.center(),
                     durationMs = TAP_DURATION_MS,
                     route = ActionRoute.NODE_GESTURE,
+                    expectedPackage = target.packageName.takeIf { backend.displayId != null },
                     match = attempt.match,
                     expectedEventBudgets = eventBudgets(
                         AccessibilityEvent.TYPE_VIEW_CLICKED to 1,
                     ),
                 )
-                if (nodeGesture is AccessibilityResult.Success) {
+                // 定向手势已派发时不在其它坐标重试，平台取消或超时必须交还调用者。
+                if (nodeGesture is AccessibilityResult.Success || backend.displayId != null) {
                     return nodeGesture
                 }
             }
@@ -247,12 +277,13 @@ class AccessibilityActionRouter(
                     point = attempt.match.node.bounds.center(),
                     durationMs = command.durationMs,
                     route = ActionRoute.NODE_GESTURE,
+                    expectedPackage = command.target.packageName.takeIf { backend.displayId != null },
                     match = attempt.match,
                     expectedEventBudgets = eventBudgets(
                         AccessibilityEvent.TYPE_VIEW_LONG_CLICKED to 1,
                     ),
                 )
-                if (nodeGesture is AccessibilityResult.Success) {
+                if (nodeGesture is AccessibilityResult.Success || backend.displayId != null) {
                     return nodeGesture
                 }
             }
@@ -317,6 +348,7 @@ class AccessibilityActionRouter(
     private fun executeScroll(
         command: AccessibilityCommand.Scroll,
         requireScrollEvent: Boolean = true,
+        expectedPackage: String? = command.expectedPackage ?: command.target?.packageName,
     ): AccessibilityResult<ActionExecution> {
         if (!command.amount.isFinite() || command.amount <= 0.0 || command.amount > 1.0) {
             return invalidAction("Scroll amount must be greater than 0 and at most 1")
@@ -370,6 +402,7 @@ class AccessibilityActionRouter(
             is AccessibilityResult.Success -> dispatchSwipe(
                 gesture = planned.value,
                 route = route,
+                expectedPackage = expectedPackage.takeIf { backend.displayId != null },
                 match = match,
                 requireScrollEvent = requireScrollEvent,
             )
@@ -436,7 +469,7 @@ class AccessibilityActionRouter(
             is AccessibilityResult.Failure -> planned
             is AccessibilityResult.Success -> dispatchComposite(
                 gesture = planned.value,
-                expectedPackage = command.expectedPackage,
+                expectedPackage = command.expectedPackage ?: command.start.target?.packageName.takeIf { backend.displayId != null },
                 // 拖拽会先触发长按再产生滚动：预算两者都留，
                 // 否则严格归因模式下会把自己发出的事件当成用户触摸。
                 expectedEventBudgets = eventBudgets(
@@ -465,7 +498,7 @@ class AccessibilityActionRouter(
             is AccessibilityResult.Failure -> planned
             is AccessibilityResult.Success -> dispatchComposite(
                 gesture = planned.value,
-                expectedPackage = command.expectedPackage,
+                expectedPackage = command.expectedPackage ?: command.target?.packageName.takeIf { backend.displayId != null },
                 // 每次点击都可能产生一个 CLICKED 事件；双击控件通常只产生一个，
                 // 因此按点击次数给上限而不是精确值。
                 expectedEventBudgets = eventBudgets(
@@ -495,7 +528,7 @@ class AccessibilityActionRouter(
             is AccessibilityResult.Failure -> planned
             is AccessibilityResult.Success -> dispatchComposite(
                 gesture = planned.value,
-                expectedPackage = command.expectedPackage,
+                expectedPackage = command.expectedPackage ?: command.target?.packageName.takeIf { backend.displayId != null },
                 // 缩放通常不产生 View 语义事件（它由 View 内部处理），
                 // 因此不设预算：设了反而会因等不到事件而误判失败。
                 expectedEventBudgets = emptyMap(),
@@ -523,7 +556,7 @@ class AccessibilityActionRouter(
             is AccessibilityResult.Failure -> planned
             is AccessibilityResult.Success -> dispatchComposite(
                 gesture = planned.value,
-                expectedPackage = command.expectedPackage,
+                expectedPackage = command.expectedPackage ?: command.target?.packageName.takeIf { backend.displayId != null },
                 expectedEventBudgets = emptyMap(),
                 timeoutMs = command.durationMs + EVENT_TIMEOUT_GRACE_MS,
             )
@@ -550,7 +583,7 @@ class AccessibilityActionRouter(
             is AccessibilityResult.Failure -> planned
             is AccessibilityResult.Success -> dispatchComposite(
                 gesture = planned.value,
-                expectedPackage = command.expectedPackage,
+                expectedPackage = command.expectedPackage ?: command.target?.packageName.takeIf { backend.displayId != null },
                 expectedEventBudgets = eventBudgets(
                     AccessibilityEvent.TYPE_VIEW_SCROLLED to SCROLL_EVENT_BUDGET,
                 ),
@@ -677,9 +710,10 @@ class AccessibilityActionRouter(
                     // 逐轮滚动不要求产生滚动事件：容器可能已到尽头。
                     // 见 dispatchSwipe 的 requireScrollEvent 说明。
                     requireScrollEvent = false,
+                    expectedPackage = command.container?.packageName ?: command.target.packageName,
                 )
             ) {
-                // 滚动被拒不等于 scrollIntoView 失败。
+                // 显式显示上手势失败直接返回；以下无进展兼容逻辑只用于旧调用。
                 //
                 // 列表滚到尽头后不再提供 ACTION_SCROLL_FORWARD，于是 executeScroll
                 // 降级到手势路径；而手势路径带着 match 去 arm 归因，等一个
@@ -690,7 +724,7 @@ class AccessibilityActionRouter(
                 // 就由无进展检测或轮次上限给出准确的 SELECTOR_NOT_FOUND，
                 // 那才是调用方真正需要知道的结论。
                 is AccessibilityResult.Failure -> {
-                    if (scrolled.error.code != AccessibilityErrorCode.GESTURE_FAILED) {
+                    if (backend.displayId != null || scrolled.error.code != AccessibilityErrorCode.GESTURE_FAILED) {
                         return scrolled
                     }
                 }
@@ -1276,6 +1310,7 @@ class AccessibilityActionRouter(
                 point = point.value,
                 durationMs = durationMs,
                 route = ActionRoute.COORDINATE_GESTURE,
+                expectedPackage = target.packageName.takeIf { backend.displayId != null },
                 expectedEventBudgets = emptyMap(),
             )
         }

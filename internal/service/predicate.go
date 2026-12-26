@@ -87,15 +87,6 @@ func (s *Service) predicateBackend(ctx context.Context, request PredicateRequest
 	return backend, nil
 }
 
-// confirmDisplay 在返回判据结果前重新核对归属：等待期间屏被关闭会表现为“没有窗口”，
-// 不核对就会把 notExists 误报为成立。
-func (s *Service) confirmDisplay(ctx context.Context, request PredicateRequest) error {
-	if request.DisplayID == nil || *request.DisplayID == 0 {
-		return nil
-	}
-	return s.displays.RequireDisplay(ctx, request.Device, *request.DisplayID)
-}
-
 // toPredicate 把请求转换为后端判据。
 func (request PredicateRequest) toPredicate() adb.Predicate {
 	return adb.Predicate{
@@ -130,7 +121,7 @@ func (s *Service) evaluate(
 	if err != nil {
 		return PredicateOutcome{}, err
 	}
-	if err := s.confirmDisplay(ctx, request); err != nil {
+	if err := s.confirmDisplay(ctx, request.Device, request.DisplayID); err != nil {
 		return PredicateOutcome{}, err
 	}
 	return PredicateOutcome{
@@ -246,7 +237,7 @@ func (s *Service) ScrollUntil(
 	if err != nil {
 		return PredicateOutcome{}, err
 	}
-	if err := s.confirmDisplay(ctx, request.Until); err != nil {
+	if err := s.confirmDisplay(ctx, request.Until.Device, request.Until.DisplayID); err != nil {
 		return PredicateOutcome{}, err
 	}
 	return PredicateOutcome{

@@ -9,7 +9,10 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"
+      "anyOf": [
+        { "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$" },
+        { "enum": ["ui.snapshot.displayId", "action.execute.displayId", "recording.replay.displayId"] }
+      ]
     },
     "version": {
       "$ref": "common.schema.json#/$defs/semanticVersion"

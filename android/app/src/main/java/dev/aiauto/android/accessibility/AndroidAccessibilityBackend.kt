@@ -6,13 +6,17 @@ package dev.aiauto.android.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
 import android.graphics.Path
+import android.graphics.Point
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -36,6 +40,10 @@ import dev.aiauto.android.accessibility.settings.AccessibilitySettings
 import dev.aiauto.android.accessibility.settings.AccessibilitySettingsRepository
 import dev.aiauto.android.accessibility.snapshot.AccessibilitySnapshotter
 import dev.aiauto.android.accessibility.snapshot.WindowSnapshotter
+import dev.aiauto.android.accessibility.snapshot.SYSTEM_UI_PACKAGE
+import dev.aiauto.android.accessibility.snapshot.dropNodeCache
+import dev.aiauto.android.accessibility.snapshot.selectDisplayWindows
+import dev.aiauto.android.accessibility.snapshot.windowsOnDisplay
 import dev.aiauto.android.bridge.ClipboardGateway
 import dev.aiauto.android.accessibility.snapshot.recycleSafely
 import dev.aiauto.android.automation.recording.RecordingRuntime
@@ -46,6 +54,7 @@ internal class AndroidAccessibilityBackend(
     private val snapshotter: AccessibilitySnapshotter,
     private val userTouchMonitor: UserTouchMonitor? = null,
     private val windowSnapshotter: WindowSnapshotter = WindowSnapshotter(snapshotter),
+    override val displayId: Int? = null,
 ) : AccessibilityActionBackend {
     /**
      * 剪贴板网关延迟构造。
@@ -57,7 +66,40 @@ internal class AndroidAccessibilityBackend(
      */
     private val clipboard: ClipboardGateway by lazy { ClipboardGateway(service) }
 
+    /** 显式动作与快照共用锁屏、窗口来源和白名单；禁止用活动窗口或自身包名补齐。 */
+    fun displayWindowSnapshots(
+        id: Int,
+        expectedPackage: String? = null,
+    ): AccessibilityResult<List<UiWindowSnapshot>> {
+        if (isLocked()) {
+            return failure(
+                code = AccessibilityErrorCode.DEVICE_LOCKED,
+                message = "The device is credential-locked; unlock it before reading the display",
+                retryable = true,
+            )
+        }
+        val allowed = when (val ready = targetPackagesIfReady()) {
+            is AccessibilityResult.Failure -> return ready
+            is AccessibilityResult.Success -> ready.value
+        }
+        if (expectedPackage != null && expectedPackage !in allowed) {
+            return failure(AccessibilityErrorCode.PACKAGE_NOT_ALLOWED, "The requested package is not allowed")
+        }
+        return selectDisplayWindows(
+            windowSnapshotter.snapshotDisplayWindows(service, id),
+            if (expectedPackage == null) allowed else setOf(expectedPackage),
+        )
+    }
+
+    private fun isLocked(): Boolean = service.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
+
     override fun validateTarget(expectedPackage: String?): AccessibilityResult<Unit> {
+        if (displayId != null) {
+            return when (val windows = displayWindowSnapshots(displayId, expectedPackage)) {
+                is AccessibilityResult.Failure -> windows
+                is AccessibilityResult.Success -> AccessibilityResult.Success(Unit)
+            }
+        }
         val settings = settingsRepository.load()
         readinessFailure(settings)?.let { return it }
         if (expectedPackage != null && expectedPackage !in settings.targetPackages) {
@@ -125,16 +167,21 @@ internal class AndroidAccessibilityBackend(
     override fun openNodeSession(
         expectedPackage: String?,
     ): AccessibilityResult<AccessibilityNodeSession> {
-        when (val validation = validateTarget(expectedPackage)) {
-            is AccessibilityResult.Failure -> return validation
-            is AccessibilityResult.Success -> Unit
-        }
-
-        val settings = settingsRepository.load()
         // 先枚举多窗口：这是弹窗、输入法、分屏、画中画里的节点能进入候选集合的唯一途径。
-        val windows = windowSnapshotter.snapshotWindows(service)
-        val allowedWindows = windows.filter { window ->
-            window.root.packageName in settings.targetPackages || window.root.packageName == HARNESS_PACKAGE
+        val allowedWindows = if (displayId != null) {
+            when (val selected = displayWindowSnapshots(displayId, expectedPackage)) {
+                is AccessibilityResult.Failure -> return selected
+                is AccessibilityResult.Success -> selected.value
+            }
+        } else {
+            when (val validation = validateTarget(expectedPackage)) {
+                is AccessibilityResult.Failure -> return validation
+                is AccessibilityResult.Success -> Unit
+            }
+            val settings = settingsRepository.load()
+            windowSnapshotter.snapshotWindows(service).filter { window ->
+                window.root.packageName in settings.targetPackages || window.root.packageName == HARNESS_PACKAGE
+            }
         }
         if (allowedWindows.isNotEmpty()) {
             // 活动窗口优先作为 rootSnapshot，既有只看单根的调用方行为不变。
@@ -147,11 +194,17 @@ internal class AndroidAccessibilityBackend(
                     rootSnapshot = primary.root,
                     windows = allowedWindows,
                     userTouchMonitor = userTouchMonitor,
+                    displayId = displayId,
+                    canPerform = { node ->
+                        displayId == null || isAllowedSource(node, expectedPackage) && allowedWindows.any {
+                            it.windowId == node.windowId && it.root.packageName == node.packageName?.toString()
+                        }
+                    },
                     resolveRoot = { windowId ->
-                        if (windowId == null) {
-                            service.rootInActiveWindow
-                        } else {
-                            windowSnapshotter.rootOf(service, windowId)
+                        when {
+                            windowId != null -> windowSnapshotter.rootOf(service, windowId, displayId)
+                            displayId == null -> service.rootInActiveWindow
+                            else -> null
                         }
                     },
                     defaultWindowId = primary.windowId,
@@ -159,7 +212,11 @@ internal class AndroidAccessibilityBackend(
             )
         }
 
-        // 窗口枚举不可用时回退到活动窗口单根，保持多窗口模型引入前的行为。
+        // 仅旧调用可回退到活动窗口单根。
+        if (displayId != null) {
+            return failure(AccessibilityErrorCode.WINDOW_UNAVAILABLE, "No window on the requested display", true)
+        }
+        val settings = settingsRepository.load()
         val root = service.rootInActiveWindow ?: return failure(
             code = AccessibilityErrorCode.WINDOW_UNAVAILABLE,
             message = "The active accessibility window changed before node lookup",
@@ -197,6 +254,14 @@ internal class AndroidAccessibilityBackend(
         }
     }
 
+    /** 从平台重取节点后再核对授权，防止手势命中白名单窗口上方的其它应用。 */
+    private fun isAllowedSource(node: AccessibilityNodeInfo, expectedPackage: String?): Boolean {
+        val name = node.packageName?.toString() ?: return false
+        val settings = settingsRepository.load()
+        return settings.isReady && !isLocked() && name != SYSTEM_UI_PACKAGE && name in settings.targetPackages &&
+            (expectedPackage == null || expectedPackage == name)
+    }
+
     override fun dispatch(
         gesture: Gesture,
         sourcePath: NodePath?,
@@ -204,11 +269,16 @@ internal class AndroidAccessibilityBackend(
         expectedEventBudgets: Map<Int, Int>,
         timeoutMs: Long,
     ): Boolean {
-        val source = sourcePath?.let(::findNodeForGesture)
-            ?: findUniqueNodeAt(gesture)
+        val source = when {
+            sourcePath == null -> findUniqueNodeAt(gesture)
+            displayId != null -> findNodeForGesture(sourcePath)
+            else -> findNodeForGesture(sourcePath) ?: findUniqueNodeAt(gesture)
+        }
         val requiresAttribution = userTouchMonitor?.requiresStrictAttribution() == true
         if (
             requiresAttribution && source == null ||
+            displayId != null && (source == null || !isAllowedSource(source, expectedPackage) ||
+                !gesture.startsOnWindow(source.windowId)) ||
             expectedPackage != null && source?.packageName?.toString() != expectedPackage
         ) {
             source?.recycleSafely()
@@ -235,6 +305,7 @@ internal class AndroidAccessibilityBackend(
             if (source != null && requiresAttribution && attributable) {
                 userTouchMonitor?.runAttributedAction(
                     source = source,
+                    displayId = displayId,
                     eventBudgets = budgets,
                     timeoutMs = timeoutMs,
                     action = dispatchAction,
@@ -272,6 +343,16 @@ internal class AndroidAccessibilityBackend(
         }
     }
 
+    /** 中点只用于归因，实际接收者由每根手指落下时的顶层窗口决定，禁止穿透遮挡。 */
+    private fun Gesture.startsOnWindow(windowId: Int): Boolean {
+        val starts = when (this) {
+            is Gesture.Tap -> listOf(point)
+            is Gesture.Swipe -> listOf(start)
+            is Gesture.MultiStroke -> strokes.filterNot { it.continuation }.map { it.path.first() }
+        }
+        return starts.isNotEmpty() && starts.distinct().all { coveringWindows(it).firstOrNull()?.id == windowId }
+    }
+
     private fun Gesture.expectedEventBudgets(): Map<Int, Int> = when (this) {
         is Gesture.Tap -> mapOf(AccessibilityEvent.TYPE_VIEW_CLICKED to 1)
         is Gesture.Swipe -> mapOf(AccessibilityEvent.TYPE_VIEW_SCROLLED to GESTURE_EVENT_BUDGET)
@@ -306,11 +387,16 @@ internal class AndroidAccessibilityBackend(
         is Gesture.MultiStroke -> dispatchMultiStroke(gesture)
     }
 
+    /** 包括多指续接的每一批都指定同一显示。省略时不设置任何额外字段。 */
+    private fun gestureBuilder() = GestureDescription.Builder().also { builder ->
+        displayId?.let { builder.setDisplayId(it) }
+    }
+
     private fun dispatchSingleStroke(path: Path, durationMs: Long): Boolean {
-        val description = GestureDescription.Builder()
+        val description = gestureBuilder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
-        return service.dispatchGesture(description, null, null)
+        return if (displayId == null) service.dispatchGesture(description, null, null) else dispatchAndAwait(description)
     }
 
     /**
@@ -339,7 +425,7 @@ internal class AndroidAccessibilityBackend(
         // 每根手指上一轮的 StrokeDescription，续接时作为 continueStroke 的前驱。
         val previous = HashMap<Int, GestureDescription.StrokeDescription>()
         for (round in 0 until rounds) {
-            val builder = GestureDescription.Builder()
+            val builder = gestureBuilder()
             var added = 0
             for ((pointerId, strokes) in byPointer) {
                 val stroke = strokes.getOrNull(round) ?: continue
@@ -382,6 +468,7 @@ internal class AndroidAccessibilityBackend(
      * 超时按失败处理，避免回调丢失时永久阻塞调用线程。
      */
     private fun dispatchAndAwait(description: GestureDescription): Boolean {
+        if (displayId != null && (description.displayId != displayId || isLocked())) return false
         val latch = CountDownLatch(1)
         val completed = AtomicBoolean(false)
         val callback = object : AccessibilityService.GestureResultCallback() {
@@ -398,8 +485,17 @@ internal class AndroidAccessibilityBackend(
         if (!service.dispatchGesture(description, callback, null)) {
             return false
         }
+        val timeout = if (displayId == null) {
+            GESTURE_CALLBACK_TIMEOUT_MS
+        } else {
+            // 回调早于动作结束不可信；长按和滑动可达到或超过旧的固定等待时限。
+            (0 until description.strokeCount).maxOf { index ->
+                val stroke = description.getStroke(index)
+                stroke.startTime + stroke.duration + 1_000L
+            }.coerceAtLeast(GESTURE_CALLBACK_TIMEOUT_MS)
+        }
         val awaited = runCatching {
-            latch.await(GESTURE_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            latch.await(timeout, TimeUnit.MILLISECONDS)
         }.getOrDefault(false)
         return awaited && completed.get()
     }
@@ -427,10 +523,10 @@ internal class AndroidAccessibilityBackend(
      * 会话可能已关闭，必须从平台重新取根。
      */
     private fun findNodeForGesture(path: NodePath): AccessibilityNodeInfo? {
-        var current = if (path.windowId == null) {
-            service.rootInActiveWindow
-        } else {
-            windowSnapshotter.rootOf(service, path.windowId)
+        var current = when {
+            path.windowId != null -> windowSnapshotter.rootOf(service, path.windowId, displayId)
+            displayId == null -> service.rootInActiveWindow
+            else -> null
         } ?: return null
         path.indices.forEach { index ->
             val child = current.getChild(index)
@@ -479,11 +575,25 @@ internal class AndroidAccessibilityBackend(
      * 收集覆盖该点的窗口根，按 z 序从上到下。
      *
      * 只保留边界包含该点的窗口：状态栏窗口不该参与屏幕中央的坐标归因。
-     * 窗口枚举不可用时回退到活动窗口根。
+     * 显式显示只看最上层，即使其根不可读也不能穿透；仅旧请求允许回退到活动窗口根。
      */
     private fun orderedGestureRoots(point: ScreenPoint): List<AccessibilityNodeInfo> {
-        val windows = runCatching { service.windows }.getOrNull().orEmpty()
-        val roots = windows
+        val windows = coveringWindows(point)
+        if (displayId != null) {
+            return listOfNotNull(runCatching { windows.firstOrNull()?.root }.getOrNull())
+        }
+        return windows.mapNotNull { window -> runCatching { window.root }.getOrNull() }
+            .ifEmpty { listOfNotNull(service.rootInActiveWindow) }
+    }
+
+    private fun coveringWindows(point: ScreenPoint): List<AccessibilityWindowInfo> {
+        val windows = if (displayId == null) {
+            runCatching { service.windows }.getOrNull().orEmpty()
+        } else {
+            service.dropNodeCache()
+            service.windowsOnDisplay(displayId)
+        }
+        return windows
             .filter { window ->
                 val bounds = Rect()
                 window.getBoundsInScreen(bounds)
@@ -491,11 +601,6 @@ internal class AndroidAccessibilityBackend(
                     point.y in bounds.top until bounds.bottom
             }
             .sortedByDescending { it.layer }
-            .mapNotNull { window -> runCatching { window.root }.getOrNull() }
-        if (roots.isNotEmpty()) {
-            return roots
-        }
-        return listOfNotNull(service.rootInActiveWindow)
     }
 
     /** 单个窗口内的点命中结果。 */
@@ -672,6 +777,20 @@ internal class AndroidAccessibilityBackend(
 
     /** 找当前获得输入焦点的可编辑节点，跨窗口查找。 */
     private fun focusedInputNode(): AccessibilityNodeInfo? {
+        if (displayId != null) {
+            service.dropNodeCache()
+            for (window in service.windowsOnDisplay(displayId)) {
+                val root = window.root ?: continue
+                val node = try {
+                    root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                } finally {
+                    root.recycleSafely()
+                } ?: continue
+                if (node.windowId == window.id && node.isEditable && isAllowedSource(node, null)) return node
+                node.recycleSafely()
+            }
+            return null
+        }
         runCatching { service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
             .getOrNull()
             ?.let { node ->
@@ -684,6 +803,15 @@ internal class AndroidAccessibilityBackend(
     }
 
     override fun screenBounds(): ScreenBounds {
+        if (displayId != null) {
+            // 服务的 WindowManager 属于主屏。按指定显示读取旋转后的像素尺寸，失效时拒绝所有坐标。
+            val size = Point()
+            val display = service.getSystemService(DisplayManager::class.java)?.getDisplay(displayId)
+                ?: return ScreenBounds(0, 0, 0, 0)
+            @Suppress("DEPRECATION")
+            display.getRealSize(size)
+            return ScreenBounds(0, 0, size.x, size.y)
+        }
         val bounds = service.getSystemService(WindowManager::class.java)
             .maximumWindowMetrics
             .bounds
@@ -735,6 +863,8 @@ internal class AndroidAccessibilityBackend(
         private val userTouchMonitor: UserTouchMonitor?,
         private val resolveRoot: (Int?) -> AccessibilityNodeInfo?,
         private val defaultWindowId: Int?,
+        private val displayId: Int? = null,
+        private val canPerform: (AccessibilityNodeInfo) -> Boolean = { true },
     ) : AccessibilityNodeSession {
         override fun perform(
             path: NodePath,
@@ -747,6 +877,7 @@ internal class AndroidAccessibilityBackend(
             val resolved = findNode(path) ?: return false
             val node = resolved.node
             return try {
+                if (!canPerform(node)) return false
                 val performAction = {
                     performNodeAction(node, action, text, arguments)
                 }
@@ -757,6 +888,7 @@ internal class AndroidAccessibilityBackend(
                 if (userTouchMonitor?.hasMonitorableBudget(expectedEventBudgets) == true) {
                     userTouchMonitor.runAttributedAction(
                         source = node,
+                        displayId = displayId,
                         eventBudgets = expectedEventBudgets,
                         timeoutMs = timeoutMs,
                         action = performAction,

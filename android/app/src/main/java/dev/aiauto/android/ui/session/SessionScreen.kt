@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +45,8 @@ import dev.aiauto.android.ui.components.ProtoPrimaryButton
 import dev.aiauto.android.ui.components.ProtoSecondaryButton
 import dev.aiauto.android.ui.components.ProtoTextButton
 import dev.aiauto.android.ui.components.ScreenScaffold
+import dev.aiauto.android.ui.components.clearFocusOnTapOutside
+import dev.aiauto.android.ui.components.displayLabel
 import dev.aiauto.android.ui.components.protoClickable
 import dev.aiauto.android.ui.theme.AppColors
 
@@ -55,6 +58,12 @@ fun SessionScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val session = uiState.session
+    val listState = rememberLazyListState()
+
+    // 从表单底部启动、阅读日志时结束或选屏失效，回到顶部展示执行屏幕和原因。
+    LaunchedEffect(session.isRunning, uiState.displayUnavailable) {
+        if (session.phase != SessionPhase.Idle || uiState.displayUnavailable) listState.scrollToItem(0)
+    }
 
     LaunchedEffect(initialTask) {
         if (initialTask.isNotBlank() && !session.isRunning) {
@@ -67,8 +76,10 @@ fun SessionScreen(
         onBack = onBack,
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .clearFocusOnTapOutside()
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -76,13 +87,13 @@ fun SessionScreen(
 
             if (!session.isRunning) {
                 if (session.phase in TERMINAL_PHASES) {
-                    item { TerminalActionsCard(viewModel, onBack) }
+                    item { TerminalActionsCard(viewModel, onBack, !uiState.displayUnavailable) }
                 } else {
                     item { SessionFormCard(uiState, viewModel) }
                 }
             }
 
-            session.pendingConfirmation?.let { confirmation ->
+            session.pendingConfirmation?.takeIf { session.phase == SessionPhase.AwaitingConfirmation }?.let { confirmation ->
                 item {
                     ConfirmationCard(
                         actionType = confirmation.actionType,
@@ -165,6 +176,12 @@ private fun SessionHeaderCard(uiState: SessionUiState) {
                 fontWeight = FontWeight.Medium,
                 color = phaseColor,
             )
+            val displayId = if (session.phase == SessionPhase.Idle) uiState.displayId else session.displayId
+            Text(
+                text = " · " + displayLabel(displayId),
+                fontSize = 12.sp,
+                color = AppColors.Muted,
+            )
         }
         Text(
             text = uiState.taskInput.ifBlank { stringResource(R.string.session_title) },
@@ -174,7 +191,15 @@ private fun SessionHeaderCard(uiState: SessionUiState) {
             color = AppColors.Ink,
         )
         session.failureMessage?.let { msg ->
-            Text(msg, fontSize = 12.sp, color = AppColors.Danger)
+            Text(humanizeMessage(msg), fontSize = 13.sp, lineHeight = 19.sp, color = AppColors.Danger)
+        }
+        if (uiState.displayUnavailable) {
+            Text(
+                stringResource(R.string.session_display_back, uiState.displayId),
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = AppColors.Danger,
+            )
         }
         Box(
             modifier = Modifier
@@ -196,10 +221,10 @@ private fun SessionHeaderCard(uiState: SessionUiState) {
 
 /** 终态操作卡：重试 + 返回。 */
 @Composable
-private fun TerminalActionsCard(viewModel: SessionViewModel, onBack: () -> Unit) {
+private fun TerminalActionsCard(viewModel: SessionViewModel, onBack: () -> Unit, canRetry: Boolean) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         ProtoSecondaryButton(text = "返回", onClick = onBack, modifier = Modifier.weight(1f))
-        ProtoPrimaryButton(text = "重试", onClick = viewModel::start, modifier = Modifier.weight(1f))
+        ProtoPrimaryButton(text = "重试", onClick = viewModel::start, enabled = canRetry, modifier = Modifier.weight(1f))
     }
 }
 
@@ -257,7 +282,7 @@ private fun SessionFormCard(uiState: SessionUiState, viewModel: SessionViewModel
             ProtoPrimaryButton(
                 text = stringResource(R.string.session_start),
                 onClick = viewModel::start,
-                enabled = uiState.taskInput.isNotBlank() && uiState.targetPackageInput.isNotBlank(),
+                enabled = uiState.taskInput.isNotBlank() && uiState.targetPackageInput.isNotBlank() && !uiState.displayUnavailable,
             )
         }
     }
@@ -400,6 +425,9 @@ private fun humanizeMessage(raw: String): String = when {
     raw.contains("The user rejected") -> "你拒绝了待确认动作"
     raw.contains("Launched the authorized target") -> "已启动目标应用"
     raw.contains("Waited for") -> "等待中"
+    raw.contains("Provider marked the task as complete") -> "任务已完成"
+    raw.contains("The active accessibility window changed") -> "应用窗口已变化，请核对当前页面。"
+    raw.contains("The Provider returned an invalid action") -> "模型返回的操作无法执行。"
     raw.contains("Task finished") -> "任务已完成"
     else -> raw
 }

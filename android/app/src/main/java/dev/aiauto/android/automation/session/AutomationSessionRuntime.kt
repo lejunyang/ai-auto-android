@@ -11,6 +11,7 @@ internal fun interface UserTouchStopHandler {
 internal data class ScreenshotAuthorization(
     val sessionId: Long,
     val targetPackage: String,
+    val displayId: Int = 0,
 )
 
 internal class ActiveAutomationSessionRegistry {
@@ -21,6 +22,7 @@ internal class ActiveAutomationSessionRegistry {
     fun register(
         targetPackage: String,
         screenshotsAllowed: Boolean,
+        displayId: Int = 0,
         stopHandler: UserTouchStopHandler,
     ): AutoCloseable = synchronized(lock) {
         check(activeSession == null) { "Another automation session is already active." }
@@ -29,6 +31,7 @@ internal class ActiveAutomationSessionRegistry {
             sessionId = nextSessionId++,
             targetPackage = targetPackage,
             screenshotsAllowed = screenshotsAllowed,
+            displayId = displayId,
             stopHandler = stopHandler,
         ).also {
             activeSession = it
@@ -42,16 +45,17 @@ internal class ActiveAutomationSessionRegistry {
         }
     }
 
-    fun acquireScreenshotAuthorization(targetPackage: String): ScreenshotAuthorization? =
+    fun acquireScreenshotAuthorization(targetPackage: String, displayId: Int = 0): ScreenshotAuthorization? =
         synchronized(lock) {
             activeSession
                 ?.takeIf { session ->
-                    session.targetPackage == targetPackage && session.screenshotsAllowed
+                    session.targetPackage == targetPackage && session.displayId == displayId && session.screenshotsAllowed
                 }
                 ?.let { session ->
                     ScreenshotAuthorization(
                         sessionId = session.sessionId,
                         targetPackage = session.targetPackage,
+                        displayId = session.displayId,
                     )
                 }
         }
@@ -61,6 +65,7 @@ internal class ActiveAutomationSessionRegistry {
     ): Boolean = synchronized(lock) {
         activeSession?.let { session ->
             session.sessionId == authorization.sessionId &&
+                session.displayId == authorization.displayId &&
                 session.targetPackage == authorization.targetPackage &&
                 session.screenshotsAllowed
         } == true
@@ -75,11 +80,11 @@ internal class ActiveAutomationSessionRegistry {
             ?.sessionId
     }
 
-    fun notifyUserTouch(targetPackage: String): Boolean {
+    fun notifyUserTouch(targetPackage: String, displayId: Int = 0): Boolean {
         // 锁内只提取停止句柄，实际停止在锁外同步执行，避免状态机回调造成锁重入。
         val stopHandler = synchronized(lock) {
             activeSession
-                ?.takeIf { it.targetPackage == targetPackage }
+                ?.takeIf { it.targetPackage == targetPackage && it.displayId == displayId }
                 ?.stopHandler
         } ?: return false
         stopHandler.stopForUserTouch()
@@ -90,6 +95,7 @@ internal class ActiveAutomationSessionRegistry {
         val sessionId: Long,
         val targetPackage: String,
         val screenshotsAllowed: Boolean,
+        val displayId: Int,
         val stopHandler: UserTouchStopHandler,
     )
 }
@@ -100,17 +106,20 @@ object AutomationSessionRuntime {
     internal fun register(
         targetPackage: String,
         screenshotsAllowed: Boolean,
+        displayId: Int = 0,
         stopHandler: UserTouchStopHandler,
     ): AutoCloseable = registry.register(
         targetPackage = targetPackage,
         screenshotsAllowed = screenshotsAllowed,
+        displayId = displayId,
         stopHandler = stopHandler,
     )
 
     internal fun acquireScreenshotAuthorization(
         targetPackage: String,
+        displayId: Int = 0,
     ): ScreenshotAuthorization? =
-        registry.acquireScreenshotAuthorization(targetPackage)
+        registry.acquireScreenshotAuthorization(targetPackage, displayId)
 
     internal fun isScreenshotAuthorizationActive(
         authorization: ScreenshotAuthorization,
@@ -122,6 +131,6 @@ object AutomationSessionRuntime {
     internal fun activeSessionId(targetPackage: String): Long? =
         registry.activeSessionId(targetPackage)
 
-    fun notifyUserTouch(targetPackage: String): Boolean =
-        registry.notifyUserTouch(targetPackage)
+    fun notifyUserTouch(targetPackage: String, displayId: Int = 0): Boolean =
+        registry.notifyUserTouch(targetPackage, displayId)
 }

@@ -46,7 +46,7 @@ class OpenAICompatibleProvider(
         val request = ChatCompletionRequest(
             model = config.model,
             messages = listOf(
-                ChatRequestMessage(role = "system", content = JsonPrimitive(SYSTEM_PROMPT)),
+                ChatRequestMessage(role = "system", content = JsonPrimitive(prompt.systemPrompt())),
                 ChatRequestMessage(role = "user", content = prompt.toUserContent()),
             ),
             temperature = 0.0,
@@ -147,6 +147,23 @@ class OpenAICompatibleProvider(
     private fun ChatCompletionResponse.requireContent(): String =
         choices.firstOrNull()?.message?.content
             ?: throw IOException("Provider returned no choices")
+
+    // 主屏沿用原文。虚拟屏只说明本步可用动作，不向模型发送设备或显示编号。
+    private fun AutomationPrompt.systemPrompt(): String {
+        if (!virtualDisplay) return SYSTEM_PROMPT
+        val visual = if (screenshotPng != null && visualObservation != null) {
+            "ui.longClick, ui.tap, ui.swipe, "
+        } else {
+            ""
+        }
+        return """
+            You plan exactly one Android automation action.
+            Return one JSON object with only "type" and "params".
+            The target app is already open on a virtual display. Stay inside it. Global actions are unavailable.
+            Allowed types: ui.click, ${visual}ui.setText, ui.scroll, ui.wait, ui.assert, task.finish.
+            Do not include markdown, prose, credentials, or additional fields.
+        """.trimIndent()
+    }
 
     private fun AutomationPrompt.toUserContent(): JsonElement {
         val text = buildString {

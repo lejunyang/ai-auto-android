@@ -2,7 +2,7 @@ package mcpserver
 
 // 测试用途：验证语义动作工具的白名单边界、服务层路由与桥会话缺失时的失败语义。
 //
-// 这个工具是本轮唯一新增的模型可发起能力，安全断言优先于功能断言：
+// 新增显示参数不扩大模型可发起的动作，安全断言优先于功能断言：
 // 白名单必须独立于 requireModelActionAllowed，且不能成为绕过它的旁路。
 
 import (
@@ -21,6 +21,65 @@ type bridgeCapturingAutomation struct {
 	fakeAutomation
 	bridgeActions []string
 	bridgeErr     error
+}
+
+// 支持按显示执行的服务替身记录请求，区分显式主屏和旧的无参路径。
+type displayBridgeAutomation struct {
+	bridgeCapturingAutomation
+	options []service.BridgeActionOptions
+}
+
+func (a *displayBridgeAutomation) ExecuteGuardedBridgeAction(ctx context.Context, device string, action json.RawMessage, options service.BridgeActionOptions) (json.RawMessage, error) {
+	a.options = append(a.options, options)
+	return a.ExecuteBridgeAction(ctx, device, action)
+}
+
+func TestBridgeToolsDisplayGenerationAndNull(t *testing.T) {
+	a := &displayBridgeAutomation{}
+	s := connectClient(t, a)
+	for name, args := range map[string]map[string]any{
+		ToolBridgeAction:  {"device": "SERIAL", "action": "ui.click", "resourceId": "submit"},
+		ToolBridgeSetText: {"device": "SERIAL", "text": "中文", "resourceId": "input"},
+	} {
+		a.options, a.bridgeActions, a.bridgeErr = nil, nil, nil
+		for _, id := range []any{nil, -1, "0", 1.5, 2147483648.0} {
+			args["displayId"] = id
+			callDisplayTool(t, s, name, args, false)
+		}
+		args["displayId"] = 7
+		for _, generation := range []any{nil, "", "h1-abc", 12} {
+			args["expectGeneration"] = generation
+			callDisplayTool(t, s, name, args, false)
+		}
+		delete(args, "expectGeneration")
+		if name == ToolBridgeAction {
+			args["action"] = "ui.back"
+			callDisplayTool(t, s, name, args, false)
+			args["action"] = "ui.click"
+		}
+		if len(a.bridgeActions) != 0 || a.calls != 0 {
+			t.Fatalf("invalid target reached %s", name)
+		}
+		for _, id := range []int{0, 7} {
+			for _, generation := range []string{"h1-0123456789abcdef", "s1-0123456789abcdef"} {
+				args["displayId"], args["expectGeneration"] = id, generation
+				callDisplayTool(t, s, name, args, true)
+				options := a.options[len(a.options)-1]
+				action := a.bridgeActions[len(a.bridgeActions)-1]
+				if options.DisplayID == nil || *options.DisplayID != id || options.ExpectGeneration != generation ||
+					strings.Contains(action, "displayId") || strings.Contains(action, "expectGeneration") || (name == ToolBridgeSetText && !strings.Contains(action, "中文")) {
+					t.Fatalf("%s options=%+v payload=%s", name, options, action)
+				}
+			}
+		}
+		for _, code := range []string{apperr.CodeObservationStale, apperr.CodeDisplayNotFound, apperr.CodeCapabilityMissing} {
+			a.bridgeErr = apperr.New(code, "test", false, nil)
+			result := callDisplayTool(t, s, name, args, false)
+			if result == nil || !strings.Contains(toolErrorText(t, result), code) {
+				t.Fatal("lost error code", name, code)
+			}
+		}
+	}
 }
 
 func (f *bridgeCapturingAutomation) ExecuteBridgeAction(

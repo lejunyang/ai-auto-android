@@ -5,8 +5,8 @@ package dev.aiauto.android.accessibility
  */
 
 import android.accessibilityservice.AccessibilityService
-import android.app.KeyguardManager
 import android.content.SharedPreferences
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.view.accessibility.AccessibilityEvent
 
@@ -24,10 +24,9 @@ import dev.aiauto.android.accessibility.model.UiWindowSnapshot
 import dev.aiauto.android.accessibility.selector.SelectorMatcher
 import dev.aiauto.android.accessibility.settings.AccessibilitySettingsRepository
 import dev.aiauto.android.accessibility.snapshot.AccessibilitySnapshotter
-import dev.aiauto.android.accessibility.snapshot.WindowSnapshotter
-import dev.aiauto.android.accessibility.snapshot.selectDisplayWindows
 import dev.aiauto.android.accessibility.snapshot.recycleSafely
 import dev.aiauto.android.automation.recording.RecordingRuntime
+import dev.aiauto.android.automation.recording.legacyRecordingDisplay
 import dev.aiauto.android.automation.session.AutomationSessionRuntime
 
 class AiAutomationAccessibilityService :
@@ -36,7 +35,6 @@ class AiAutomationAccessibilityService :
     private lateinit var settingsRepository: AccessibilitySettingsRepository
     private lateinit var backend: AndroidAccessibilityBackend
     private lateinit var actionRouter: AccessibilityActionRouter
-    private lateinit var screenshotController: AccessibilityScreenshotController
     private lateinit var screenshotExecutor: ExecutorService
     private lateinit var userTouchMonitor: UserTouchMonitor
 
@@ -70,15 +68,6 @@ class AiAutomationAccessibilityService :
                 isDaemon = true
             }
         }
-        screenshotController = AccessibilityScreenshotController(
-            platform = AndroidScreenshotPlatform(
-                service = this,
-                callbackExecutor = screenshotExecutor,
-            ),
-            snapshot = ::snapshot,
-            acquireAuthorization = AutomationSessionRuntime::acquireScreenshotAuthorization,
-            isAuthorizationActive = AutomationSessionRuntime::isScreenshotAuthorizationActive,
-        )
         settingsRepository.registerListener(this)
         applyTargetPackages()
         AccessibilityRuntime.attach(this)
@@ -95,14 +84,22 @@ class AiAutomationAccessibilityService :
         if (!RecordingRuntime.isListening()) {
             return
         }
+        // 保持原触摸归因和通知捕获顺序。多屏时来源不明的事件不能猜为主屏。
+        val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            event.displayId.takeIf { it >= 0 }
+        } else {
+            legacyRecordingDisplay(event.windowId)
+        } ?: return
+        if (!RecordingRuntime.isListeningOn(displayId)) return
         val source = event.source ?: run {
-            RecordingRuntime.publish(event, source = null)
+            RecordingRuntime.publish(event, source = null, displayId = displayId)
             return
         }
         try {
             val snapshot = AccessibilitySnapshotter().snapshot(source)
             RecordingRuntime.publish(
                 event = event,
+                displayId = displayId,
                 source = (snapshot as? AccessibilityResult.Success)?.value,
             )
         } finally {
@@ -161,6 +158,21 @@ class AiAutomationAccessibilityService :
         return actionRouter.execute(command)
     }
 
+    /** 每次显式请求独占不可变的目标，避免并发请求和本地回放互相改变显示。 */
+    internal fun executeOnDisplay(
+        command: AccessibilityCommand,
+        displayId: Int,
+    ): AccessibilityResult<ActionExecution> {
+        val scopedBackend = AndroidAccessibilityBackend(
+            service = this,
+            settingsRepository = settingsRepository,
+            snapshotter = AccessibilitySnapshotter(),
+            userTouchMonitor = userTouchMonitor,
+            displayId = displayId,
+        )
+        return AccessibilityActionRouter(scopedBackend, SelectorMatcher()).execute(command)
+    }
+
     /**
      * 枚举当前可见窗口的快照，按 z 序从上到下。
      *
@@ -190,21 +202,23 @@ class AiAutomationAccessibilityService :
      * 凭据锁定时一律拒绝，包括操作员允许锁屏运行的虚拟屏：保持「锁屏即暂停」的既有边界，
      * 锁屏挂机只用取帧与坐标输入。
      */
-    internal fun displayWindowSnapshots(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> {
-        val keyguard = getSystemService(KeyguardManager::class.java)
-        if (keyguard?.isDeviceLocked == true) {
-            return AccessibilityResult.Failure(
-                code = AccessibilityErrorCode.DEVICE_LOCKED,
-                message = "The device is credential-locked; unlock it before reading the display",
-                retryable = true,
-            )
-        }
-        return when (val ready = backend.targetPackagesIfReady()) {
-            is AccessibilityResult.Failure -> ready
-            is AccessibilityResult.Success -> selectDisplayWindows(
-                WindowSnapshotter(AccessibilitySnapshotter()).snapshotDisplayWindows(this, displayId),
-                ready.value,
-            )
+    internal fun displayWindowSnapshots(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> =
+        backend.displayWindowSnapshots(displayId)
+
+    internal fun hasPendingAction(): Boolean = userTouchMonitor.hasPendingAction()
+
+    /** 屏存在但窗口暂缺可以等。取同屏最上层白名单窗口判断前台包，不能按预期包穿透新窗口。 */
+    internal fun snapshotOnDisplay(displayId: Int): AccessibilityResult<UiNodeSnapshot> {
+        val manager = getSystemService(DisplayManager::class.java)
+        fun gone() = AccessibilityResult.Failure(
+            AccessibilityErrorCode.DISPLAY_NOT_FOUND, "The replay display is no longer available",
+        )
+        if (manager?.getDisplay(displayId)?.isValid != true) return gone()
+        val windows = displayWindowSnapshots(displayId)
+        if (manager.getDisplay(displayId)?.isValid != true) return gone()
+        return when (windows) {
+            is AccessibilityResult.Failure -> windows
+            is AccessibilityResult.Success -> AccessibilityResult.Success(windows.value.first().root)
         }
     }
 
@@ -217,8 +231,17 @@ class AiAutomationAccessibilityService :
 
     internal suspend fun captureScreenshot(
         expectedPackage: String,
-    ): AccessibilityResult<AccessibilityScreenshot> =
-        screenshotController.capture(expectedPackage)
+        displayId: Int = 0,
+    ): AccessibilityResult<AccessibilityScreenshot> {
+        // 一次截取独占同一编号，包括异步回调中的授权、目标包与敏感节点复核。
+        val controller = AccessibilityScreenshotController(
+            platform = AndroidScreenshotPlatform(this, screenshotExecutor, displayId),
+            snapshot = { if (displayId == 0) snapshot(it) else snapshotOnDisplay(displayId) },
+            acquireAuthorization = { AutomationSessionRuntime.acquireScreenshotAuthorization(it, displayId) },
+            isAuthorizationActive = AutomationSessionRuntime::isScreenshotAuthorizationActive,
+        )
+        return controller.capture(expectedPackage)
+    }
 
     private fun applyTargetPackages() {
         val settings = settingsRepository.load()
@@ -303,11 +326,25 @@ object AccessibilityRuntime {
     fun snapshot(expectedPackage: String? = null): AccessibilityResult<UiNodeSnapshot> =
         service?.snapshot(expectedPackage) ?: serviceDisabled()
 
+    /** 整次定屏回放的观察均通过同一服务取得，服务失效直接停止。 */
+    fun snapshotOnDisplay(displayId: Int): AccessibilityResult<UiNodeSnapshot> =
+        service?.snapshotOnDisplay(displayId) ?: serviceDisabled()
+
+    /** 仅用于动作前等待，实际提交仍由原触摸监视器裁决。 */
+    internal fun hasPendingAction(): Boolean = service?.hasPendingAction() == true
+
     fun execute(
         command: AccessibilityCommand,
         expectedPackage: String? = null,
     ): AccessibilityResult<ActionExecution> =
         service?.execute(command, expectedPackage) ?: serviceDisabled()
+
+    /** 指定显示的请求不能降级到默认执行器。 */
+    fun executeOnDisplay(
+        command: AccessibilityCommand,
+        displayId: Int,
+    ): AccessibilityResult<ActionExecution> =
+        service?.executeOnDisplay(command, displayId) ?: serviceDisabled()
 
     /** 枚举当前可见窗口的快照，用于定位弹窗、输入法、分屏与画中画里的节点。 */
     fun windowSnapshots(
@@ -327,6 +364,14 @@ object AccessibilityRuntime {
         expectedPackage: String,
     ): AccessibilityResult<AccessibilityScreenshot> =
         service?.captureScreenshot(expectedPackage) ?: serviceDisabled()
+
+    internal suspend fun captureScreenshotOnDisplay(
+        expectedPackage: String,
+        displayId: Int,
+    ): AccessibilityResult<AccessibilityScreenshot> {
+        require(displayId > 0)
+        return service?.captureScreenshot(expectedPackage, displayId) ?: serviceDisabled()
+    }
 
     /** 读取已捕获的 Toast 与通知文本。 */
     fun transientMessages(

@@ -30,8 +30,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -69,8 +67,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +81,7 @@ import dev.aiauto.android.automation.recording.AutomationScriptSummary
 import dev.aiauto.android.automation.recording.RecordingScriptStore
 import dev.aiauto.android.ui.components.AppIcons
 import dev.aiauto.android.ui.components.AppPickerRow
+import dev.aiauto.android.ui.components.DisplayChoices
 import dev.aiauto.android.ui.components.EmptyState
 import dev.aiauto.android.ui.components.InstalledApp
 import dev.aiauto.android.ui.components.IconTile
@@ -93,9 +90,12 @@ import dev.aiauto.android.ui.components.ProtoModalSheet
 import dev.aiauto.android.ui.components.ProtoPrimaryButton
 import dev.aiauto.android.ui.components.ProtoSecondaryButton
 import dev.aiauto.android.ui.components.ScriptLoadState
+import dev.aiauto.android.ui.components.clearFocusOnTapOutside
 import dev.aiauto.android.ui.components.dashedBorder
 import dev.aiauto.android.ui.components.loadLaunchableApps
 import dev.aiauto.android.ui.components.produceScriptSummaries
+import dev.aiauto.android.ui.session.SessionDisplaySelection
+import dev.aiauto.android.ui.session.rememberSessionDisplaySelection
 import dev.aiauto.android.ui.theme.AppColors
 import dev.aiauto.android.ui.theme.AppShapes
 import dev.aiauto.android.ui.theme.AppSpacing
@@ -110,15 +110,14 @@ fun AssistantScreen(
     accessibilityConfigured: Boolean,
     accessibilityEnabled: Boolean,
     targetPackages: Set<String>,
-    onStartTask: (String) -> Unit,
+    onStartTask: (String, Int) -> Unit,
     onOpenSkill: (String) -> Unit,
     onGoToSkills: () -> Unit,
     onGoToSettings: () -> Unit,
     onStartRecording: () -> Unit,
 ) {
     val context = LocalContext.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
+    var displays by rememberSessionDisplaySelection()
     // 任务输入草稿：rememberSaveable 支持旋转/进程恢复。
     var taskInput by rememberSaveable { mutableStateOf("") }
     // 就绪条件：模型已配置、无障碍已披露且系统服务已启用。
@@ -171,14 +170,7 @@ fun AssistantScreen(
     }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = {
-                    focusManager.clearFocus()
-                    keyboardController?.hide()
-                })
-            },
+        modifier = Modifier.fillMaxSize().clearFocusOnTapOutside(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -199,7 +191,11 @@ fun AssistantScreen(
                     draftApps = selectedApps
                     showAppSheet = true
                 },
-                onSubmit = { onStartTask(taskInput.trim()) },
+                displays = displays,
+                onSelectDisplay = { displays = displays.select(it) },
+                onSubmit = {
+                    if (!displays.unavailable) onStartTask(taskInput.trim(), displays.selectedId)
+                },
                 isListening = isListening,
                 voiceMessage = voiceMessage,
                 onVoiceClick = {
@@ -472,6 +468,8 @@ private fun ComposerCard(
     onTaskInputChange: (String) -> Unit,
     ready: Boolean,
     selectedAppsCount: Int,
+    displays: SessionDisplaySelection,
+    onSelectDisplay: (Int) -> Unit,
     onChooseApps: () -> Unit,
     onSubmit: () -> Unit,
     isListening: Boolean,
@@ -513,7 +511,38 @@ private fun ComposerCard(
                 },
             )
 
+            if (displays.secondaryIds.isNotEmpty()) {
+                DisplayChoices(
+                    displayIds = displays.secondaryIds,
+                    selectedId = displays.selectedId,
+                    enabled = true,
+                    unavailable = displays.unavailable,
+                    onSelect = onSelectDisplay,
+                )
+                Text(
+                    stringResource(R.string.session_display_hint),
+                    modifier = Modifier.padding(top = 6.dp),
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = AppColors.Muted,
+                )
+            }
+            if (displays.unavailable) {
+                Text(
+                    stringResource(R.string.session_display_lost, displays.selectedId),
+                    fontSize = 12.sp,
+                    color = AppColors.Danger,
+                )
+                if (displays.secondaryIds.isEmpty()) {
+                    ProtoTextButton(
+                        text = stringResource(R.string.session_display_primary),
+                        onClick = { onSelectDisplay(0) },
+                    )
+                }
+            }
+
             // 底部操作行：margin-top 5dp，两端对齐。
+            val canSubmit = ready && taskInput.isNotBlank() && !displays.unavailable
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -561,16 +590,16 @@ private fun ComposerCard(
                     // 发送按钮：蓝色圆角 14dp，向上箭头，点击区 44dp。
                     Surface(
                         onClick = onSubmit,
-                        enabled = ready && taskInput.isNotBlank(),
+                        enabled = canSubmit,
                         shape = RoundedCornerShape(14.dp),
-                        color = if (ready && taskInput.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        color = if (canSubmit) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.size(44.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 AppIcons.Up,
                                 contentDescription = null,
-                                tint = if (ready && taskInput.isNotBlank()) MaterialTheme.colorScheme.onPrimary else AppColors.ComposerPillText,
+                                tint = if (canSubmit) MaterialTheme.colorScheme.onPrimary else AppColors.ComposerPillText,
                                 modifier = Modifier.size(20.dp),
                             )
                         }

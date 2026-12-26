@@ -4,7 +4,7 @@ package dev.aiauto.android.automation.session.history
  * 功能用途：定义会话运行历史记录的数据模型。
  *
  * 安全策略（默认不保存用户原文）：
- * - 始终保存：id、phase、targetPackage、stepCount、startTimeMs、endTimeMs（结构字段，无敏感内容）。
+ * - 保存 id、phase、targetPackage、stepCount、startTimeMs、endTimeMs 和可选的执行屏幕编号。
  * - task 字段保存固定摘要「自动化任务」，不保存用户输入的原始任务描述。
  *   原因：自由文本可能包含密码/验证码/API key 等敏感内容，无法可靠识别任意自由文本中的秘密。
  *   记录页显示「自动化任务」+ 目标 App + 时间 + 状态，无需原始 task。
@@ -16,8 +16,11 @@ package dev.aiauto.android.automation.session.history
  */
 
 import dev.aiauto.android.automation.session.SessionPhase
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class SessionHistoryRecord(
     /** 历史记录唯一标识，UUID 字符串。 */
@@ -38,6 +41,9 @@ data class SessionHistoryRecord(
     val startTimeMs: Long,
     /** 会话结束时间，epoch millis。 */
     val endTimeMs: Long,
+    /** 缺失字段的历史均为主屏。主屏继续省略字段，兼容原有严格解码器。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val displayId: Int = 0,
 ) {
     companion object {
         /** 历史记录中 task 字段的固定摘要，不保存用户原文。 */
@@ -61,6 +67,7 @@ data class SessionHistoryRecord(
         require(startTimeMs > 0) { "Session history startTimeMs must be positive" }
         require(endTimeMs >= startTimeMs) { "Session history endTimeMs must be >= startTimeMs" }
         require(stepCount >= 0) { "Session history stepCount must be non-negative" }
+        require(displayId >= 0) { "Session history displayId must be non-negative" }
     }
 
     /** 人类可读的状态标签，用于 UI 展示。 */

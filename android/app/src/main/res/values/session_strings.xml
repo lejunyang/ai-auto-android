@@ -2,6 +2,12 @@
 <!-- 配置用途：集中定义受控 AI 自动化会话及风险确认界面的用户文案。 -->
 <resources>
     <string name="session_title">AI 自动化会话</string>
+    <string name="session_display_hint">请先用电脑在所选副屏上打开应用。手机无法确认屏幕归属，请核对编号。</string>
+    <string name="session_display_lost">显示 %1$d 已不可用，请重新选择。</string>
+    <string name="session_display_back">显示 %1$d 已不可用，请返回首页重新选择。</string>
+    <string name="session_display_primary">改用主屏</string>
+    <string name="session_display_label">执行屏幕：%1$s</string>
+    <string name="session_history_stopped">任务已停止，未继续执行后续操作</string>
     <string name="session_task_label">任务目标</string>
     <string name="session_task_supporting">每次只执行一个经本地策略校验的动作，执行后重新观察。</string>
     <string name="session_target_label">目标应用包名</string>

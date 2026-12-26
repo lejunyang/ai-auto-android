@@ -155,6 +155,8 @@ class SessionCoordinator(
             }
             activeEngine = engine
             currentRequest = request
+            // 不让上一轮终态被新订阅的通知误认成本轮已经结束。
+            _sessionState.value = AutomationSessionState(displayId = request.displayId)
             startTimeMs = clock()
             _coordinatorState.value = CoordinatorState.Active
             engine
@@ -164,10 +166,13 @@ class SessionCoordinator(
         stateCollectionJob?.cancel()
         stateCollectionJob = scope.launch {
             engineToStart.state.collectLatest { state ->
-                _sessionState.value = state
-                if (state.phase in TERMINAL_PHASES) {
-                    writeHistoryIfNeeded(state)
-                    cleanupAfterTerminal()
+                synchronized(startLock) {
+                    if (activeEngine !== engineToStart) return@synchronized
+                    if (state.phase != SessionPhase.Idle) _sessionState.value = state
+                    if (state.phase in TERMINAL_PHASES) {
+                        writeHistoryIfNeeded(state)
+                        cleanupAfterTerminal()
+                    }
                 }
             }
         }
@@ -178,21 +183,44 @@ class SessionCoordinator(
             try {
                 engineToStart.start(request)
             } catch (_: Exception) {
-                // 启动失败：清理状态。
-                cleanupAfterTerminal()
+                // 旧引擎取消后的清理不能影响下一轮。终态已产生时也要保留该屏及原因。
+                synchronized(startLock) {
+                    if (activeEngine === engineToStart && !recoveryInProgress) {
+                        engineToStart.state.value.takeIf { it.phase in TERMINAL_PHASES }?.let {
+                            _sessionState.value = it
+                            writeHistoryIfNeeded(it)
+                        }
+                        cleanupAfterTerminal()
+                    }
+                }
                 return@launch
             }
-            // engine.start 正常返回但可能没有发终态（不合约完成）。
-            // 如果此时仍 Active 且恢复流程未介入，视为异常结束，强制清理。
-            if (isActive && !recoveryInProgress) {
-                _sessionState.value = AutomationSessionState(phase = SessionPhase.Stopped)
-                writeHistoryIfNeeded(_sessionState.value)
+            // StateFlow 的收集可能晚于 start 返回。不能用空白停止记录覆盖真实终态。
+            synchronized(startLock) {
+                if (activeEngine !== engineToStart || recoveryInProgress) return@synchronized
+                val terminal = engineToStart.state.value.takeIf { it.phase in TERMINAL_PHASES }
+                    ?: stoppedState()
+                _sessionState.value = terminal
+                writeHistoryIfNeeded(terminal)
                 cleanupAfterTerminal()
             }
         }
 
         return true
     }
+
+    /** 熄屏时主屏沿用暂停，副屏结束，不允许解锁后自行恢复。 */
+    internal fun onScreenOff() = synchronized(startLock) {
+        currentRequest?.let { activeEngine?.onScreenOff(it.displayId) }
+    }
+
+    private fun stoppedState() = _sessionState.value.copy(
+        phase = SessionPhase.Stopped,
+        displayId = currentRequest?.displayId ?: 0,
+        pendingConfirmation = null,
+        observationSummary = null,
+        currentActionType = null,
+    )
 
     override fun pause() {
         activeEngine?.pause()
@@ -215,8 +243,8 @@ class SessionCoordinator(
                 kotlinx.coroutines.delay(stopTimeoutMs)
             }
             // 超时后如果仍 Active，强制清理。
-            if (isActive) {
-                _sessionState.value = AutomationSessionState(phase = SessionPhase.Stopped)
+            if (activeEngine === engine) {
+                _sessionState.value = stoppedState()
                 writeHistoryIfNeeded(_sessionState.value)
                 cleanupAfterTerminal()
             }
@@ -234,7 +262,7 @@ class SessionCoordinator(
         }
         stopTimeoutJob?.cancel()
         stopTimeoutJob = null
-        _sessionState.value = AutomationSessionState(phase = SessionPhase.Stopped)
+        _sessionState.value = stoppedState()
         writeHistoryIfNeeded(_sessionState.value)
         cleanupAfterTerminal()
     }
@@ -294,6 +322,8 @@ class SessionCoordinator(
 
     /** 终态后清理：取消状态收集和会话 job，重置 coordinator state。 */
     private fun cleanupAfterTerminal() {
+        stopTimeoutJob?.cancel()
+        stopTimeoutJob = null
         stateCollectionJob?.cancel()
         stateCollectionJob = null
         sessionJob?.cancel()
@@ -323,6 +353,7 @@ class SessionCoordinator(
                     id = idProvider(),
                     task = SessionHistoryRecord.TASK_SUMMARY,
                     targetPackage = request.targetPackage,
+                    displayId = request.displayId,
                     phase = state.phase,
                     // completionSummary/failureMessage 默认为 null：模型输出可能包含页面文本/敏感内容，
                     // 保守默认不保存，未来产品策略明确后可按需填充。

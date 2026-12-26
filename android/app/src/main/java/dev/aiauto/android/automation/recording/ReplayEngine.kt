@@ -24,6 +24,7 @@ import dev.aiauto.android.automation.recording.replay.visual.VisualReplayRequest
 import dev.aiauto.android.automation.recording.replay.visual.VisualReplayRunAuthorization
 import dev.aiauto.android.automation.recording.replay.visual.VisualReplayRunRequest
 import java.util.UUID
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -32,6 +33,12 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 interface ReplayGateway {
+    /** null 保留旧活动窗口语义。显式显示绑定整次回放，不能在步骤间切换。 */
+    val displayId: Int? get() = null
+
+    /** 上一动作的异步事件尚未完成归因时，后续提交会被触摸监视器拒绝。 */
+    fun hasPendingAction(): Boolean = false
+
     fun snapshot(expectedPackage: String?): AccessibilityResult<UiNodeSnapshot>
 
     fun execute(action: RecordedAction): AccessibilityResult<ActionExecution>
@@ -109,9 +116,13 @@ private fun ReplayGateway.snapshotForReplay(
 class AndroidReplayGateway(
     private val commandParser: AccessibilityCommandJsonParser =
         AccessibilityCommandJsonParser(),
+    override val displayId: Int? = null,
 ) : ReplayGateway {
+    override fun hasPendingAction(): Boolean = AccessibilityRuntime.hasPendingAction()
+
     override fun snapshot(expectedPackage: String?): AccessibilityResult<UiNodeSnapshot> =
-        AccessibilityRuntime.snapshot(expectedPackage)
+        if (displayId == null) AccessibilityRuntime.snapshot(expectedPackage)
+        else AccessibilityRuntime.snapshotOnDisplay(displayId)
 
     override fun execute(action: RecordedAction): AccessibilityResult<ActionExecution> {
         val command = try {
@@ -127,9 +138,15 @@ class AndroidReplayGateway(
                 message = error.message,
             )
         }
-        return AccessibilityRuntime.execute(command)
+        return if (displayId == null) AccessibilityRuntime.execute(command)
+        else AccessibilityRuntime.executeOnDisplay(command, displayId)
     }
 }
+
+/** 关窗、换包时可重新观察；屏被移除、凭据锁定和未授权等错误必须立即上报。 */
+private fun AccessibilityResult.Failure.isWindowTransition(): Boolean =
+    error.code == AccessibilityErrorCode.WINDOW_UNAVAILABLE ||
+        error.code == AccessibilityErrorCode.PACKAGE_NOT_ALLOWED
 
 class ConditionWaiter(
     private val gateway: ReplayGateway,
@@ -146,7 +163,16 @@ class ConditionWaiter(
         var previousFingerprint: String? = null
         do {
             val root = when (val snapshot = gateway.snapshotForReplay(targetPackages)) {
-                is AccessibilityResult.Failure -> return snapshot
+                is AccessibilityResult.Failure -> {
+                    if (gateway.displayId == null || !snapshot.isWindowTransition()) return snapshot
+                    // 空窗口既不能满足 notExists，也不能计作 UI 稳定时间。
+                    previousFingerprint = null
+                    stableSince = null
+                    val remaining = deadline - time.nowMs()
+                    if (remaining <= 0) return snapshot
+                    time.sleep(minOf(pollIntervalMs, remaining))
+                    continue
+                }
                 is AccessibilityResult.Success -> snapshot.value
             }
             val satisfied = when (predicate.kind) {
@@ -169,10 +195,11 @@ class ConditionWaiter(
             if (satisfied) {
                 return AccessibilityResult.Success(true)
             }
-            if (time.nowMs() >= deadline) {
+            val remaining = deadline - time.nowMs()
+            if (remaining <= 0) {
                 return AccessibilityResult.Success(false)
             }
-            time.sleep(minOf(pollIntervalMs, deadline - time.nowMs()))
+            time.sleep(minOf(pollIntervalMs, remaining))
         } while (time.nowMs() <= deadline)
         return AccessibilityResult.Success(false)
     }
@@ -260,6 +287,22 @@ class ReplayEngine(
     ): ReplayReport {
         require(script.schemaVersion == RECORDING_SCHEMA_VERSION)
         val startedAt = time.nowMs()
+        // 在读取 secret、申请视觉授权或执行任何前缀之前审查完整脚本。新动作默认不可定向。
+        if ((gateway.displayId ?: 0) > 0) {
+            val index = script.steps.indexOfFirst { !it.supportsVirtualDisplay() }
+            if (index >= 0) {
+                val step = script.steps[index]
+                val reason = "Step ${index + 1} (${step.action.type}) cannot target a virtual display"
+                return ReplayReport(
+                    scriptId = script.id,
+                    startedAtMs = startedAt,
+                    finishedAtMs = time.nowMs(),
+                    succeeded = false,
+                    requiresIntervention = false,
+                    steps = listOf(failure(step, 0, "CAPABILITY_UNAVAILABLE", reason)),
+                )
+            }
+        }
         val results = mutableListOf<ReplayStepResult>()
         var requiresIntervention = false
         val targetPackages = script.targetPackages.toSet()
@@ -328,6 +371,15 @@ class ReplayEngine(
             requiresIntervention = requiresIntervention,
             steps = results,
         )
+    }
+
+    /** 旧导入脚本可能只带坐标，没有视觉来源标记。语义选择器附带的录制边界仍可保留。 */
+    private fun RecordedStep.supportsVirtualDisplay(): Boolean {
+        if (provenance in EXPLICIT_VISUAL_PROVENANCE || visualTarget != null) return false
+        if (action.type == "ui.wait" || action.type == "ui.assert") return true
+        if (action.type !in SEMANTIC_ACTION_TYPES) return false
+        val target = action.params["target"] as? JsonObject ?: return action.type == "ui.scroll"
+        return !(target["selectorCandidates"] as? JsonArray).isNullOrEmpty()
     }
 
     private fun replayStep(
@@ -469,14 +521,22 @@ class ReplayEngine(
             ?.contentOrNull
         val semanticTarget = semanticTarget(resolved)
 
+        if (gateway.displayId != null) {
+            step.waitBefore?.let { predicate ->
+                when (val before = waiter.await(predicate, targetPackages)) {
+                    is AccessibilityResult.Failure ->
+                        return failure(step, 0, before.error.code.name, before.error.message)
+                    is AccessibilityResult.Success -> if (!before.value) {
+                        return failure(step, 0, "CONDITION_TIMEOUT", "The pre-action condition timed out")
+                    }
+                }
+            }
+        }
         var lastFailure: AccessibilityError? = null
         repeat(step.retry.maxAttempts) { index ->
             val attempts = index + 1
             val root = when (
-                val snapshot = gateway.snapshotForReplay(
-                    targetPackages = targetPackages,
-                    expectedPackage = expectedPackage,
-                )
+                val snapshot = snapshotBeforeAction(targetPackages, expectedPackage, semanticTarget)
             ) {
                 is AccessibilityResult.Failure -> return failure(
                     step = step,
@@ -508,32 +568,34 @@ class ReplayEngine(
             }
             when (val execution = gateway.execute(resolved)) {
                 is AccessibilityResult.Success -> {
-                    if (step.waitAfter == null) {
-                        return ReplayStepResult(
-                            stepId = step.id,
-                            status = ReplayStepStatus.SUCCEEDED,
-                            attempts = attempts,
-                            route = execution.value.route.name,
-                            matchScore = execution.value.matchScore,
-                        )
-                    }
-                    when (val waited = waiter.await(step.waitAfter, targetPackages)) {
-                        is AccessibilityResult.Failure -> return failure(
-                            step = step,
-                            attempts = attempts,
-                            code = waited.error.code.name,
-                            message = waited.error.message,
-                        )
-
-                        is AccessibilityResult.Success -> if (waited.value) {
-                            return ReplayStepResult(
-                                stepId = step.id,
-                                status = ReplayStepStatus.SUCCEEDED,
-                                attempts = attempts,
-                                route = execution.value.route.name,
-                                matchScore = execution.value.matchScore,
+                    val submitted = ReplayStepResult(
+                        stepId = step.id,
+                        status = ReplayStepStatus.SUCCEEDED,
+                        attempts = attempts,
+                        route = execution.value.route.name,
+                        matchScore = execution.value.matchScore,
+                    )
+                    val predicate = step.waitAfter ?: return submitted
+                    when (val waited = waiter.await(predicate, targetPackages)) {
+                        is AccessibilityResult.Failure -> {
+                            val error = waited.error
+                            if (gateway.displayId == null) {
+                                return failure(step, attempts, error.code.name, error.message)
+                            }
+                            return submitted.copy(
+                                status = ReplayStepStatus.FAILED,
+                                errorCode = error.code.name,
+                                message = "Action submitted. ${error.message}",
                             )
-                        } else {
+                        }
+                        is AccessibilityResult.Success -> {
+                            if (waited.value) return submitted
+                            // 定屏后置验证失败时保留提交回执，不能再发动作。旧入口保持原重试策略。
+                            if (gateway.displayId != null) return submitted.copy(
+                                status = ReplayStepStatus.FAILED,
+                                errorCode = "CONDITION_TIMEOUT",
+                                message = "Action submitted. The post-action condition timed out",
+                            )
                             lastFailure = AccessibilityError(
                                 code = AccessibilityErrorCode.ACTION_FAILED,
                                 message = "The post-action condition timed out",
@@ -543,7 +605,13 @@ class ReplayEngine(
                     }
                 }
 
-                is AccessibilityResult.Failure -> lastFailure = execution.error
+                is AccessibilityResult.Failure -> {
+                    // 定屏动作失败时无法证明尚未触发平台副作用，不重复提交。
+                    if (gateway.displayId != null) {
+                        return failure(step, attempts, execution.error.code.name, execution.error.message)
+                    }
+                    lastFailure = execution.error
+                }
             }
             if (attempts < step.retry.maxAttempts) {
                 time.sleep(step.retry.backoffMs)
@@ -556,6 +624,34 @@ class ReplayEngine(
             code = lastFailure?.code?.name ?: "ACTION_FAILED",
             message = lastFailure?.message ?: "The recorded action failed",
         )
+    }
+
+    /** 同一应用跳页期间旧根可能仍可读，等下一步选择器出现后才提交给任务一的动作路由。 */
+    private fun snapshotBeforeAction(
+        packages: Set<String>,
+        expected: String?,
+        target: NodeTarget?,
+    ): AccessibilityResult<UiNodeSnapshot> {
+        if (gateway.displayId == null) return gateway.snapshotForReplay(packages, expected)
+        val deadline = time.nowMs() + TRANSITION_TIMEOUT_MS
+        while (true) {
+            val snapshot = gateway.snapshotForReplay(packages, expected)
+            val pending = snapshot is AccessibilityResult.Success && gateway.hasPendingAction()
+            when (snapshot) {
+                is AccessibilityResult.Failure -> if (!snapshot.isWindowTransition()) return snapshot
+                is AccessibilityResult.Success -> {
+                    if (!pending && (target == null ||
+                            selectorMatcher.match(snapshot.value, target) !is SelectorMatch.NotFound)
+                    ) return snapshot
+                }
+            }
+            val remaining = deadline - time.nowMs()
+            if (remaining <= 0 && pending) return AccessibilityResult.Failure(
+                AccessibilityErrorCode.ACTION_FAILED, "Timed out waiting for the preceding action's events",
+            )
+            if (remaining <= 0) return snapshot
+            time.sleep(minOf(100L, remaining))
+        }
     }
 
     private fun resolveSecret(
@@ -625,6 +721,7 @@ class ReplayEngine(
             "ui.setText",
             "ui.scroll",
         )
+        const val TRANSITION_TIMEOUT_MS = 2_000L
     }
 }
 

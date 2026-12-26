@@ -27,6 +27,7 @@ data class RecordingControllerState(
     val replayReport: ReplayReport? = null,
     val busy: Boolean = false,
     val errorMessage: String? = null,
+    val displayRemoved: Boolean = false,
 )
 
 interface RecordingCoordinator : Closeable {
@@ -37,6 +38,19 @@ interface RecordingCoordinator : Closeable {
         targetPackages: Set<String>,
         environment: ScriptEnvironment,
     )
+
+    /** 旧协调器只能处理主屏，显式副屏不能被静默忽略。 */
+    fun start(
+        name: String,
+        targetPackages: Set<String>,
+        environment: ScriptEnvironment,
+        displayId: Int,
+    ) {
+        require(displayId == 0)
+        start(name, targetPackages, environment)
+    }
+
+    fun onDisplayRemoved(displayId: Int) = Unit
 
     fun pause()
 
@@ -75,6 +89,8 @@ class RecordingController(
 ) : RecordingCoordinator, RecordingEventSink {
     private val mutableState = MutableStateFlow(RecordingControllerState())
     override val state: StateFlow<RecordingControllerState> = mutableState.asStateFlow()
+    // 编号只在当前录制期间有效，不进入草稿、脚本或导出内容。
+    private var recordingDisplayId = 0
 
     init {
         refresh()
@@ -84,21 +100,50 @@ class RecordingController(
         name: String,
         targetPackages: Set<String>,
         environment: ScriptEnvironment,
+    ) = start(name, targetPackages, environment, displayId = 0)
+
+    override fun start(
+        name: String,
+        targetPackages: Set<String>,
+        environment: ScriptEnvironment,
+        displayId: Int,
     ) {
         runCatching {
+            require(displayId >= 0)
             val draft = stateMachine.start(name, targetPackages, environment)
-            RecordingRuntime.attach(this)
+            try {
+                RecordingRuntime.attach(this, displayId)
+            } catch (error: IllegalStateException) {
+                stateMachine.cancel()
+                throw error
+            }
+            recordingDisplayId = displayId
             mutableState.value = mutableState.value.copy(
                 draft = draft,
+                displayRemoved = false,
                 replayReport = null,
                 errorMessage = null,
             )
         }.onFailure(::showError)
     }
 
+    /** 关屏后立即解绑。借用暂停态保留保存和取消入口，禁止向新建显示续录。 */
+    override fun onDisplayRemoved(displayId: Int) {
+        if (displayId != recordingDisplayId) return
+        val draft = stateMachine.current()
+        if (draft.status == RecordingStatus.IDLE) return
+        RecordingRuntime.detach(this)
+        mutableState.value = mutableState.value.copy(
+            draft = if (draft.status == RecordingStatus.RECORDING) stateMachine.pause() else draft,
+            displayRemoved = true,
+        )
+    }
+
     override fun pause() = updateDraft(stateMachine::pause)
 
-    override fun resume() = updateDraft(stateMachine::resume)
+    override fun resume() {
+        if (!mutableState.value.displayRemoved) updateDraft(stateMachine::resume)
+    }
 
     override fun cancelRecording() {
         RecordingRuntime.detach(this)
@@ -118,6 +163,7 @@ class RecordingController(
                 }.onSuccess {
                     mutableState.value = mutableState.value.copy(
                         draft = stateMachine.current(),
+                        displayRemoved = false,
                         selectedScript = script,
                         scripts = withContext(dispatcher) { store.list() },
                         busy = false,
@@ -246,6 +292,7 @@ class RecordingController(
             .onSuccess { draft ->
                 mutableState.value = mutableState.value.copy(
                     draft = draft,
+                    displayRemoved = false,
                     errorMessage = null,
                 )
             }

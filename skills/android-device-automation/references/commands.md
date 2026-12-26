@@ -155,6 +155,16 @@ aactl recording list --device SERIAL --json
 aactl recording replay --device SERIAL --script 123e4567-e89b-42d3-a456-426614174000 --json
 ```
 
+人工确认后，如需指定显示，用下面的命令。先核对 helper 归属，在目标屏启动并观察脚本允许的应用。将示例编号 2 换成当前显示编号。
+
+```bash
+aactl recording replay --device SERIAL --script 123e4567-e89b-42d3-a456-426614174000 --display 2 --json
+```
+
+显式 0 只用主屏，省略延续旧行为。正数要求预先启动应用，不支持脚本内启停应用、全局动作或视觉步骤。
+显示编号不随脚本保存。旧 App 缺少 `recording.replay.displayId` 时返回 `CAPABILITY_UNAVAILABLE`。
+缺少能力或关屏时停止，检查可用的 `error.details.report` 和最新同屏状态，禁止删掉参数重试。
+
 使用 MCP 时，可通过只读 `android_observe` 工具获取脱敏摘要：
 
 ```json
@@ -171,7 +181,11 @@ aactl recording replay --device SERIAL --script 123e4567-e89b-42d3-a456-42661417
 CLI tap/swipe/long-press/scroll/drag/multi-tap/path-gesture/text/key/launch/deeplink接受--display N，
 MCP的七类直连动作与等待/断言/滚动直到接受displayId。0明确主屏且不要求helper，正整数须归helper所有。
 视觉候选与原子视觉动作只接受正整数，主屏请省略。空屏上notExists成立、exists不成立，可先等待再启动应用。
-Bridge工具尚不支持displayId，拒绝后不能去掉参数改向主屏。
+已配对时，`bridge action`、`bridge set-text` 可加 `--display N` 和 `--expect-generation GENERATION`。
+先用 `observe semantic --display N` 或 `observe hierarchy --display N` 获取最新代号并核对目标包和控件。
+MCP 的 `android_bridge_action`、`android_bridge_set_text` 接受同义的 `displayId`、`expectGeneration`。
+编号 0 指主屏，拒绝 null。s1- 要显式显示，h1- 重读层级。旧 App 缺 `action.execute.displayId`
+报 CAPABILITY_UNAVAILABLE。代号漂移或目标关闭时先停下，不能删掉参数改向主屏。正数禁止全局动作、按键、IME 与剪贴板。
 
 ```json
 {"device":"SERIAL","action":"ui.setText","displayId":2,"text":"Ascii"}
@@ -181,11 +195,11 @@ Bridge工具尚不支持displayId，拒绝后不能去掉参数改向主屏。
 可选focus=isolated或steal（默认isolated）。android_display_list/status/close提供其它管理，
 close会销毁其上应用；helper启停仍只有CLI。v2升级先用旧CLI停止v1，再更新并启动。
 
-isolated适合有人在主屏输入：API34+保护主屏焦点，但虚拟屏无IME、只能受限ASCII；
+isolated 适合有人在主屏输入。API34+ 保护主屏焦点，虚拟屏无 IME，直连文本限 ASCII。
 BACK直接交给应用，在根页会退出并读到DISPLAY_EMPTY，重新启动后恢复。主屏息屏时
 层级返回WINDOWS_UNAVAILABLE，可唤醒或用steal重建；取帧与按键注入仍可用。
 steal适合息屏挂机，会打断主屏输入法，其BACK可先收IME，不能套用isolated断言。
-API33没有隔离标志，focusIsolated=false；中文输入与多显示Bridge仍待独立实现。
+API33没有隔离标志，focusIsolated=false。Bridge 可对指定屏白名单编辑框整框写入中文，写后复查同屏。
 
 以上焦点/IME/息屏结论只适用于普通 DisplayManager 屏。摄像头屏由 VirtualDevice
 创建，android_display_create额外接受可选camera:"back"，需要操作员先以CLI

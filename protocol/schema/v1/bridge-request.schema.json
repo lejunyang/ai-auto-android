@@ -88,6 +88,11 @@
       "type": "object",
       "required": ["token"]
     },
+    "displayId": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
     "hello": {
       "allOf": [
         {
@@ -209,9 +214,7 @@
                   "maximum": 100
                 },
                 "displayId": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 2147483647
+                  "$ref": "#/$defs/displayId"
                 }
               },
               "not": {
@@ -270,6 +273,9 @@
               "properties": {
                 "action": {
                   "$ref": "action.schema.json"
+                },
+                "displayId": {
+                  "$ref": "#/$defs/displayId"
                 },
                 "idempotencyKey": {
                   "$ref": "common.schema.json#/$defs/uuid"
@@ -417,6 +423,9 @@
               "properties": {
                 "scriptId": {
                   "$ref": "common.schema.json#/$defs/uuid"
+                },
+                "displayId": {
+                  "$ref": "#/$defs/displayId"
                 },
                 "idempotencyKey": {
                   "$ref": "common.schema.json#/$defs/uuid"

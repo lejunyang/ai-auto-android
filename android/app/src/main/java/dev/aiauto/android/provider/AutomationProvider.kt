@@ -26,6 +26,8 @@ data class AutomationPrompt(
     val previousActionSummary: String? = null,
     val screenshotPng: ByteArray? = null,
     val visualObservation: VisualObservationContext? = null,
+    // 只传递规划所需的能力差异，显示编号留在会话执行端。
+    val virtualDisplay: Boolean = false,
 )
 
 data class ProviderResult(
