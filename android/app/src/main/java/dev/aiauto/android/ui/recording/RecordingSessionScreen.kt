@@ -566,10 +566,10 @@ private fun SecondaryButton(
     }
 }
 
-/** 预览只列最近的步骤，较早的缺口需要在列表上方汇总，避免用户没看到就保存。 */
+/** 预览只列最近的步骤，较早的缺口需要在列表上方汇总，避免用户没看到就保存。停用的缺口不再妨碍回放。 */
 @Composable
 internal fun RecordingGapNotice(steps: List<RecordedStep>) {
-    val missing = steps.count(RecordedStep::isGap)
+    val missing = steps.count { it.enabled && it.isGap() }
     if (missing == 0) return
     Text(
         text = stringResource(R.string.recording_gap_count, missing),
@@ -617,6 +617,13 @@ internal fun RecordingStepCard(
                     text = stringResource(R.string.recording_secret_step),
                     fontSize = 11.sp,
                     color = androidx.compose.ui.graphics.Color(0xFF9B6419),
+                )
+            }
+            if (!step.enabled) {
+                Text(
+                    text = stringResource(R.string.recording_step_disabled),
+                    fontSize = 11.sp,
+                    color = AppColors.Muted,
                 )
             }
             if (step.isGap()) {

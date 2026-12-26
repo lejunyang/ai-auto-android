@@ -302,18 +302,36 @@ class ReplayEngine(
             requiresIntervention = false,
             steps = listOf(failure(step, 0, code, message)),
         )
-        // 已知缺步的脚本不能执行前半段再停在半路，也不能跳过缺口继续。
-        val gap = script.steps.indexOfFirst(RecordedStep::isGap)
+        // 停用的步骤视同不在脚本里：不参与任何预检，也不读取它的 secret 或申请视觉授权。
+        val enabledSteps = script.steps.filter(RecordedStep::enabled)
+        if (enabledSteps.isEmpty() && script.steps.isNotEmpty()) {
+            // 什么都没执行时不能报告回放完成。
+            return ReplayReport(
+                scriptId = script.id,
+                startedAtMs = startedAt,
+                finishedAtMs = time.nowMs(),
+                succeeded = false,
+                requiresIntervention = false,
+                steps = script.steps.map {
+                    skipped(it).copy(
+                        errorCode = "NO_ENABLED_STEPS",
+                        message = "Every step is disabled, so nothing was replayed",
+                    )
+                },
+            )
+        }
+        // 已知缺步的脚本不能执行前半段再停在半路，也不能自行跳过缺口；停用缺口由用户决定。
+        val gap = script.steps.indexOfFirst { it.enabled && it.isGap() }
         if (gap >= 0) {
             return reject(
                 script.steps[gap],
                 "STEP_NOT_RECORDED",
-                "Step ${gap + 1} was not recorded. Record it again, or delete the marker if it is not needed",
+                "Step ${gap + 1} was not recorded. Record it again, or disable or delete the marker if it is not needed",
             )
         }
         // 在读取 secret、申请视觉授权或执行任何前缀之前审查完整脚本。新动作默认不可定向。
         if ((gateway.displayId ?: 0) > 0) {
-            val index = script.steps.indexOfFirst { !it.supportsVirtualDisplay() }
+            val index = script.steps.indexOfFirst { it.enabled && !it.supportsVirtualDisplay() }
             if (index >= 0) {
                 val step = script.steps[index]
                 val reason = "Step ${index + 1} (${step.action.type}) cannot target a virtual display"
@@ -323,7 +341,7 @@ class ReplayEngine(
         val results = mutableListOf<ReplayStepResult>()
         var requiresIntervention = false
         val targetPackages = script.targetPackages.toSet()
-        val visualStepIds = script.steps
+        val visualStepIds = enabledSteps
             .filter { it.provenance in EXPLICIT_VISUAL_PROVENANCE }
             .map(RecordedStep::id)
             .toSet()
@@ -360,6 +378,10 @@ class ReplayEngine(
 
         try {
             for (step in script.steps) {
+                if (!step.enabled) {
+                    results += skipped(step)
+                    continue
+                }
                 val result = replayStep(
                     step = step,
                     environment = script.environment,
@@ -384,7 +406,7 @@ class ReplayEngine(
             startedAtMs = startedAt,
             finishedAtMs = time.nowMs(),
             succeeded = results.size == script.steps.size &&
-                results.all { it.status == ReplayStepStatus.SUCCEEDED },
+                results.none { it.status == ReplayStepStatus.FAILED },
             requiresIntervention = requiresIntervention,
             steps = results,
         )
@@ -711,6 +733,9 @@ class ReplayEngine(
         errorCode = code,
         message = message,
     )
+
+    private fun skipped(step: RecordedStep): ReplayStepResult =
+        ReplayStepResult(stepId = step.id, status = ReplayStepStatus.SKIPPED, attempts = 0)
 
     private companion object {
         val EXPLICIT_VISUAL_PROVENANCE = setOf(

@@ -273,6 +273,105 @@ class ReplayEngineTest {
     }
 
     @Test
+    fun `disabled steps are reported as skipped without touching the device`() {
+        val first = script(clickAction(node())).steps.single()
+        val off = first.copy(
+            id = "off",
+            enabled = false,
+            action = clickAction(node(resourceId = "com.example:id/removed")),
+            waitBefore = RecordedPredicate("package", "equals", expected = JsonPrimitive("com.gone")),
+            waitAfter = RecordedPredicate("package", "equals", expected = JsonPrimitive("com.gone")),
+        )
+        for (id in listOf(null, 0, 3)) {
+            val gateway = FakeGateway(
+                snapshots = MutableList(2) { success(node()) },
+                executions = MutableList(2) { success(ActionExecution(route = ActionRoute.NODE_ACTION)) },
+                displayId = id,
+            )
+            val source = script(first.action)
+                .copy(steps = listOf(off, first, off.copy(id = "off2"), first.copy(id = "last")))
+            val report = engine(gateway).replay(source)
+            assertTrue(report.toString(), report.succeeded)
+            assertEquals(listOf("off", "step", "off2", "last"), report.steps.map { it.stepId })
+            assertEquals(
+                listOf(
+                    ReplayStepStatus.SKIPPED, ReplayStepStatus.SUCCEEDED,
+                    ReplayStepStatus.SKIPPED, ReplayStepStatus.SUCCEEDED,
+                ),
+                report.steps.map { it.status },
+            )
+            assertEquals(listOf(0, 1, 0, 1), report.steps.map { it.attempts })
+            assertEquals(listOf(first.action, first.action), gateway.executed)
+            assertTrue(gateway.snapshots.isEmpty())
+            assertTrue((engineTime as FakeTime).sleeps.isEmpty())
+        }
+    }
+
+    @Test
+    fun `disabled steps do not block preflight or request secrets and visual authorization`() {
+        val first = script(clickAction(node())).steps.single()
+        val gap = first.copy(action = RecordedAction("recording.gap", buildJsonObject {
+            put("event", JsonPrimitive("click"))
+        }))
+        val secret = first.copy(action = RecordedAction("ui.setText", buildJsonObject {
+            put("secretRef", JsonPrimitive("LOGIN_PASSWORD"))
+        }))
+        val home = first.copy(action = RecordedAction("ui.home", JsonObject(emptyMap())))
+        for (blocked in listOf(gap, secret, home, visualScript().steps.single())) {
+            val gateway = FakeGateway(
+                snapshots = mutableListOf(success(node())),
+                executions = mutableListOf(success(ActionExecution(route = ActionRoute.NODE_ACTION))),
+                displayId = 3,
+            )
+            var authorizations = 0
+            val report = ReplayEngine(gateway, secretResolver(null), time = FakeTime()).replay(
+                script(first.action).copy(steps = listOf(blocked.copy(id = "off", enabled = false), first)),
+                visualAuthorizationProvider = {
+                    authorizations += 1
+                    null
+                },
+            )
+            assertTrue("${blocked.action.type}: $report", report.succeeded)
+            assertEquals(ReplayStepStatus.SKIPPED, report.steps.first().status)
+            assertEquals(0, authorizations)
+            assertEquals(1, gateway.executed.size)
+        }
+    }
+
+    @Test
+    fun `a failed step still stops later steps after a skipped one`() {
+        val first = script(clickAction(node())).steps.single()
+        val gateway = FakeGateway(
+            snapshots = mutableListOf(success(node())),
+            executions = mutableListOf(
+                AccessibilityResult.Failure(AccessibilityErrorCode.GESTURE_FAILED, "rejected"),
+            ),
+        )
+        val report = engine(gateway).replay(
+            script(first.action).copy(
+                steps = listOf(first.copy(id = "off", enabled = false), first, first.copy(id = "never")),
+            ),
+        )
+        assertFalse(report.succeeded)
+        assertEquals(listOf(ReplayStepStatus.SKIPPED, ReplayStepStatus.FAILED), report.steps.map { it.status })
+    }
+
+    @Test
+    fun `a script with every step disabled never claims success`() {
+        val first = script(clickAction(node())).steps.single().copy(enabled = false)
+        val gateway = FakeGateway(mutableListOf(success(node())))
+        val report = engine(gateway).replay(
+            script(first.action).copy(steps = listOf(first, first.copy(id = "second"))),
+        )
+        assertFalse(report.succeeded)
+        assertFalse(report.requiresIntervention)
+        assertEquals(listOf(ReplayStepStatus.SKIPPED, ReplayStepStatus.SKIPPED), report.steps.map { it.status })
+        assertEquals(setOf("NO_ENABLED_STEPS"), report.steps.map { it.errorCode }.toSet())
+        assertTrue(gateway.executed.isEmpty())
+        assertEquals(1, gateway.snapshots.size)
+    }
+
+    @Test
     fun `semantic action executes when exactly one node matches`() {
         val node = node(resourceId = "com.example:id/save")
         val gateway = FakeGateway(snapshots = mutableListOf(success(node)))

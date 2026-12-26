@@ -30,6 +30,14 @@ class RecordingUiTest {
     }
 
     @Test
+    fun `disabled steps do not ask for their secrets`() {
+        val script = scriptWithSecrets("account.password", "verification.code", "account.password")
+        val steps = script.steps.mapIndexed { index, step -> step.copy(enabled = index == 2) }
+
+        assertEquals(listOf("account.password"), requiredSecretRefs(script.copy(steps = steps)))
+    }
+
+    @Test
     fun `replay readiness requires every secret to be non blank BitsUT`() {
         val refs = listOf("account.password", "verification.code")
 
