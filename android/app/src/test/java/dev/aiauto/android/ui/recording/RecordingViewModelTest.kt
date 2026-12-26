@@ -4,6 +4,9 @@ package dev.aiauto.android.ui.recording
  * 测试用途：验证 RecordingViewModel 的功能契约、失败语义及自动化安全边界。
  */
 
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.view.Display
 import androidx.lifecycle.ViewModelStore
 
 import dev.aiauto.android.automation.recording.AutomationScript
@@ -11,9 +14,15 @@ import dev.aiauto.android.automation.recording.RecordedAction
 import dev.aiauto.android.automation.recording.RecordedStep
 import dev.aiauto.android.automation.recording.RecordingControllerState
 import dev.aiauto.android.automation.recording.RecordingCoordinator
+import dev.aiauto.android.automation.recording.RecordingScriptStore
 import dev.aiauto.android.automation.recording.ScriptEnvironment
 import dev.aiauto.android.automation.recording.ScriptEnvironmentProvider
 import dev.aiauto.android.automation.recording.replay.visual.VisualReplayAuthorizationProvider
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.slot
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +61,76 @@ class RecordingViewModelTest {
 
     @get:Rule
     val mainDispatcherRule: TestWatcher = RecordingMainDispatcherRule(dispatcher)
+
+    @Test
+    fun `recording host observes display removal even while backgrounded until cleared`() {
+        val context = mockk<Context>()
+        val displays = mockk<DisplayManager>(relaxed = true)
+        val listener = slot<DisplayManager.DisplayListener>()
+        every { context.applicationContext } returns context
+        every { context.getSystemService(DisplayManager::class.java) } returns displays
+        every { displays.displays } returns emptyArray()
+        every { displays.registerDisplayListener(capture(listener), any()) } returns Unit
+        val store = ViewModelStore()
+        mockkObject(RecordingScriptStore.Companion) {
+            every { RecordingScriptStore.from(context) } returns mockk(relaxed = true)
+            val model = RecordingViewModel.factory(context).create(RecordingViewModel::class.java)
+            store.put("recording", model)
+            try {
+                model.openNewRecording()
+                dispatcher.scheduler.runCurrent()
+                assertTrue("录制页必须在切换到夹具后继续监测关屏", listener.isCaptured)
+            } finally {
+                store.clear()
+            }
+            verify(exactly = 1) { displays.unregisterDisplayListener(listener.captured) }
+        }
+    }
+
+    @Test
+    fun `start rechecks the selected display without capturing primary metadata on loss`() =
+        runTest(dispatcher) {
+            val coordinator = FakeRecordingCoordinator()
+            val displays = mockk<DisplayManager>(relaxed = true)
+            val secondary = mockk<Display>()
+            every { secondary.displayId } returns 4
+            every { secondary.isValid } returns true
+            every { displays.displays } returns arrayOf(secondary)
+            every { displays.getDisplay(4) } returns null
+            val model = RecordingViewModel(
+                coordinator,
+                ScriptEnvironmentProvider { error("不应查询主屏") },
+                displays,
+            ) { environment.copy(logicalWidth = 720) }
+            model.updateName("副屏")
+            model.updateTargetPackages("com.example")
+            model.selectDisplay(4)
+            model.start()
+            assertNull(coordinator.startedName)
+            assertEquals(4, model.uiState.value.selectedDisplayId)
+            assertTrue(model.uiState.value.displayUnavailable)
+
+            every { displays.getDisplay(4) } returns secondary
+            model.selectDisplay(4)
+            model.start()
+            assertEquals(4, coordinator.startedDisplayId)
+            assertEquals(720, coordinator.startedEnvironment?.logicalWidth)
+        }
+
+    @Test
+    fun `a stale display selection never starts a default recording`() = runTest(dispatcher) {
+        val coordinator = FakeRecordingCoordinator()
+        val model = RecordingViewModel(coordinator, environmentProvider)
+        model.updateName("已关闭的显示")
+        model.updateTargetPackages("com.example")
+        model.selectDisplay(9)
+        model.start()
+        assertNull(coordinator.startedName)
+        assertTrue(model.uiState.value.displayUnavailable)
+        model.selectDisplay(0)
+        model.start()
+        assertEquals(0, coordinator.startedDisplayId)
+    }
 
     @Test
     fun `recording controls delegate parsed input and cancel stays in session BitsUT`() =
@@ -250,6 +329,7 @@ class RecordingViewModelTest {
         override val state: StateFlow<RecordingControllerState> = mutableState
 
         var startedName: String? = null
+        var startedDisplayId: Int? = null
         var startedPackages: Set<String>? = null
         var startedEnvironment: ScriptEnvironment? = null
         var pauseCalls = 0
@@ -262,6 +342,16 @@ class RecordingViewModelTest {
         var replayedSecrets: Map<String, String>? = null
         var replayedVisualProvider: VisualReplayAuthorizationProvider? = null
         var closed = false
+
+        override fun start(
+            name: String,
+            targetPackages: Set<String>,
+            environment: ScriptEnvironment,
+            displayId: Int,
+        ) {
+            startedDisplayId = displayId
+            start(name, targetPackages, environment)
+        }
 
         override fun start(
             name: String,

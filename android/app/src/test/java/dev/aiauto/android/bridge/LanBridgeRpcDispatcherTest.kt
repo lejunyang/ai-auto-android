@@ -207,6 +207,23 @@ class LanBridgeRpcDispatcherTest {
         assertEquals(1, handler.calls)
     }
 
+    @Test
+    fun `lan cannot attest positive display ownership for recording replay`() {
+        fun dispatch(id: JsonElement) = adapter.dispatch(request("recording.replay", buildJsonObject {
+            put("displayId", id)
+            put("idempotencyKey", UUID.randomUUID().toString())
+            put("scriptId", UUID.randomUUID().toString())
+        })).response.decoded()
+        handler.advertised = listOf(BridgeCapability("action.execute.displayId", available = true))
+        assertEquals("CAPABILITY_UNAVAILABLE", dispatch(JsonPrimitive(0)).errorCode())
+        handler.advertised = listOf(BridgeCapability("recording.replay.displayId", available = true))
+        assertEquals("PERMISSION_DENIED", dispatch(JsonPrimitive(4)).errorCode())
+        assertEquals("INVALID_ARGUMENT", dispatch(JsonNull).errorCode())
+        assertEquals(0, handler.calls)
+        assertEquals("recording.replay", dispatch(JsonPrimitive(0)).result().string("method"))
+        assertEquals(1, handler.calls)
+    }
+
     private fun request(
         method: String,
         params: JsonObject = buildJsonObject {},

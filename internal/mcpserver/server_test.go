@@ -310,6 +310,15 @@ func TestServerRiskGateRejectsPairTrustShellStopAndReplayBeforeService(t *testin
 			},
 			code: "CONFIRMATION_REQUIRED",
 		},
+		{
+			// CLI 的定屏回放不开放给模型，附带显示号也不能到达回放服务。
+			name: ToolRecordingReplay,
+			arguments: map[string]any{
+				"device":    "SERIAL",
+				"scriptId":  "123e4567-e89b-42d3-a456-426614174000",
+				"displayId": 7,
+			},
+		},
 	}
 	for _, call := range invalidCalls {
 		t.Run(call.name, func(t *testing.T) {

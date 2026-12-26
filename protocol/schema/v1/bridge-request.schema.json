@@ -424,6 +424,9 @@
                 "scriptId": {
                   "$ref": "common.schema.json#/$defs/uuid"
                 },
+                "displayId": {
+                  "$ref": "#/$defs/displayId"
+                },
                 "idempotencyKey": {
                   "$ref": "common.schema.json#/$defs/uuid"
                 }

@@ -2,7 +2,7 @@ package dev.aiauto.android.ui.recording
 
 /**
  * 功能用途：录制新流程页（原型 #record 视图）。
- * 展示大标题、蓝色安全 NoticeBar、脚本名输入、目标应用选择弹窗、开始/暂停/结束录制按钮。
+ * 展示脚本名、目标应用及可选显示，关屏后可结束保存或取消，不能续录。
  * 表现层按原型重做，保留全部录制控制回调（开始/暂停/恢复/结束/取消）与步骤预览。
  */
 
@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -26,6 +27,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
@@ -37,6 +40,7 @@ import dev.aiauto.android.ui.components.ProtoIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -49,6 +53,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +65,7 @@ import dev.aiauto.android.automation.recording.RecordingStatus
 import dev.aiauto.android.ui.components.AppPickerRow
 import dev.aiauto.android.ui.components.InstalledApp
 import dev.aiauto.android.ui.components.ProtoModalSheet
+import dev.aiauto.android.ui.components.clearFocusOnTapOutside
 import dev.aiauto.android.ui.components.loadLaunchableApps
 import dev.aiauto.android.ui.components.toSafeBitmap
 import dev.aiauto.android.ui.theme.AppColors
@@ -78,8 +84,18 @@ fun RecordingSessionScreen(
     onFinish: () -> Unit,
     onCancel: () -> Unit,
     onBack: () -> Unit,
+    secondaryDisplayIds: List<Int> = emptyList(),
+    selectedDisplayId: Int = 0,
+    displayUnavailable: Boolean = false,
+    displayRemoved: Boolean = false,
+    onSelectDisplay: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val scrollState = rememberScrollState()
+    // 用户常停留在底部预览区。关屏后回到页顶，确保能看见停录原因和保存提示。
+    LaunchedEffect(displayRemoved) {
+        if (displayRemoved) scrollState.scrollTo(0)
+    }
     // 加载已安装可启动应用列表（后台线程，复用无障碍页同款查询逻辑）。
     val installedApps by produceState(initialValue = emptyList<InstalledApp>(), context) {
         value = loadLaunchableApps(context)
@@ -95,9 +111,10 @@ fun RecordingSessionScreen(
 
     Column(
         modifier = Modifier
+            .clearFocusOnTapOutside()
             .fillMaxSize()
             .background(AppColors.Background)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 20.dp),
     ) {
         // 页头：返回箭头。
@@ -133,8 +150,13 @@ fun RecordingSessionScreen(
             modifier = Modifier.padding(top = 6.dp, bottom = 16.dp),
         )
 
-        // 蓝色安全 NoticeBar。
-        RecordNoticeBar(status = draft.status)
+        val stopMessage = if (displayRemoved) {
+            stringResource(
+                if (draft.steps.isEmpty()) R.string.record_display_no_steps else R.string.record_display_stopped,
+                selectedDisplayId,
+            )
+        } else null
+        RecordNoticeBar(status = draft.status, stopMessage = stopMessage)
 
         // 脚本名称：label 外置 + 自绘输入框。
         Text(
@@ -150,6 +172,16 @@ fun RecordingSessionScreen(
             placeholder = stringResource(R.string.record_name_placeholder),
             enabled = draft.status == RecordingStatus.IDLE,
         )
+
+        if (!displayRemoved && (secondaryDisplayIds.isNotEmpty() || displayUnavailable)) {
+            RecordingDisplayPicker(
+                displayIds = secondaryDisplayIds,
+                selectedId = selectedDisplayId,
+                enabled = draft.status == RecordingStatus.IDLE,
+                unavailable = displayUnavailable,
+                onSelect = onSelectDisplay,
+            )
+        }
 
         // 目标应用：只记录这些应用 + 右侧更改。
         Text(
@@ -179,7 +211,7 @@ fun RecordingSessionScreen(
             RecordingStatus.IDLE -> PrimaryButton(
                 text = stringResource(R.string.recording_start),
                 onClick = onStart,
-                enabled = name.isNotBlank() && targetPackages.isNotBlank(),
+                enabled = name.isNotBlank() && targetPackages.isNotBlank() && !displayUnavailable,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 20.dp)
@@ -215,13 +247,15 @@ fun RecordingSessionScreen(
                     .padding(top = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                SecondaryButton(
-                    text = stringResource(R.string.recording_resume),
-                    onClick = onResume,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag(RecordingTestTags.RESUME),
-                )
+                if (!displayRemoved) {
+                    SecondaryButton(
+                        text = stringResource(R.string.recording_resume),
+                        onClick = onResume,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag(RecordingTestTags.RESUME),
+                    )
+                }
                 PrimaryButton(
                     text = stringResource(R.string.recording_finish),
                     onClick = onFinish,
@@ -312,9 +346,62 @@ fun RecordingSessionScreen(
     )
 }
 
-/** 蓝色安全 NoticeBar（原型 record 视图顶部提示条）。 */
+/** 选屏只在录制前开放。已选屏失效时保留提示，切回主屏也需用户明确选择。 */
 @Composable
-private fun RecordNoticeBar(status: RecordingStatus) {
+private fun RecordingDisplayPicker(
+    displayIds: List<Int>,
+    selectedId: Int,
+    enabled: Boolean,
+    unavailable: Boolean,
+    onSelect: (Int) -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.record_display_label),
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = AppColors.Ink,
+        modifier = Modifier.padding(top = 20.dp, bottom = 6.dp),
+    )
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        maxItemsInEachRow = 3,
+    ) {
+        (listOf(0) + displayIds).forEach { id ->
+            val selected = selectedId == id && !unavailable
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (selected) AppColors.PrimaryContainer else AppColors.Surface)
+                    .selectable(selected, enabled, Role.RadioButton) { onSelect(id) }
+                    .heightIn(min = 48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (id == 0) stringResource(R.string.record_display_primary)
+                        else stringResource(R.string.record_display_other, id),
+                    fontSize = 14.sp,
+                    color = if (selected) AppColors.Primary else AppColors.Muted,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+    Text(
+        text = if (unavailable) stringResource(R.string.record_display_unavailable, selectedId)
+            else stringResource(R.string.record_display_note),
+        fontSize = 12.sp,
+        lineHeight = 18.sp,
+        color = if (unavailable) AppColors.Danger else AppColors.Muted,
+        modifier = Modifier.padding(top = 6.dp),
+    )
+}
+
+/** 关屏停录与可继续的手动暂停共用顶部提示条，避免给出相互矛盾的指引。 */
+@Composable
+private fun RecordNoticeBar(status: RecordingStatus, stopMessage: String?) {
     val (bg, fg, text) = when (status) {
         RecordingStatus.IDLE -> Triple(
             0xFFEEF4FF, 0xFF2563EB,
@@ -326,7 +413,7 @@ private fun RecordNoticeBar(status: RecordingStatus) {
         )
         RecordingStatus.PAUSED -> Triple(
             0xFFFFF4E0, 0xFF9B6419,
-            stringResource(R.string.record_notice_paused),
+            stopMessage ?: stringResource(R.string.record_notice_paused),
         )
     }
     Box(

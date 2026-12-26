@@ -6,6 +6,7 @@ package dev.aiauto.android.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.content.SharedPreferences
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.view.accessibility.AccessibilityEvent
 
@@ -25,6 +26,7 @@ import dev.aiauto.android.accessibility.settings.AccessibilitySettingsRepository
 import dev.aiauto.android.accessibility.snapshot.AccessibilitySnapshotter
 import dev.aiauto.android.accessibility.snapshot.recycleSafely
 import dev.aiauto.android.automation.recording.RecordingRuntime
+import dev.aiauto.android.automation.recording.legacyRecordingDisplay
 import dev.aiauto.android.automation.session.AutomationSessionRuntime
 
 class AiAutomationAccessibilityService :
@@ -92,14 +94,22 @@ class AiAutomationAccessibilityService :
         if (!RecordingRuntime.isListening()) {
             return
         }
+        // 保持原触摸归因和通知捕获顺序。多屏时来源不明的事件不能猜为主屏。
+        val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            event.displayId.takeIf { it >= 0 }
+        } else {
+            legacyRecordingDisplay(event.windowId)
+        } ?: return
+        if (!RecordingRuntime.isListeningOn(displayId)) return
         val source = event.source ?: run {
-            RecordingRuntime.publish(event, source = null)
+            RecordingRuntime.publish(event, source = null, displayId = displayId)
             return
         }
         try {
             val snapshot = AccessibilitySnapshotter().snapshot(source)
             RecordingRuntime.publish(
                 event = event,
+                displayId = displayId,
                 source = (snapshot as? AccessibilityResult.Success)?.value,
             )
         } finally {
@@ -205,6 +215,23 @@ class AiAutomationAccessibilityService :
     internal fun displayWindowSnapshots(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> =
         backend.displayWindowSnapshots(displayId)
 
+    internal fun hasPendingAction(): Boolean = userTouchMonitor.hasPendingAction()
+
+    /** 屏存在但窗口暂缺可以等。取同屏最上层白名单窗口判断前台包，不能按预期包穿透新窗口。 */
+    internal fun snapshotOnDisplay(displayId: Int): AccessibilityResult<UiNodeSnapshot> {
+        val manager = getSystemService(DisplayManager::class.java)
+        fun gone() = AccessibilityResult.Failure(
+            AccessibilityErrorCode.DISPLAY_NOT_FOUND, "The replay display is no longer available",
+        )
+        if (manager?.getDisplay(displayId)?.isValid != true) return gone()
+        val windows = displayWindowSnapshots(displayId)
+        if (manager.getDisplay(displayId)?.isValid != true) return gone()
+        return when (windows) {
+            is AccessibilityResult.Failure -> windows
+            is AccessibilityResult.Success -> AccessibilityResult.Success(windows.value.first().root)
+        }
+    }
+
     /** 在指定显示的焦点输入框光标处插入文本；披露与目标包未就绪时拒绝。 */
     internal fun insertText(displayId: Int, text: String): AccessibilityResult<TextInsertion> =
         when (val ready = backend.targetPackagesIfReady()) {
@@ -299,6 +326,13 @@ object AccessibilityRuntime {
 
     fun snapshot(expectedPackage: String? = null): AccessibilityResult<UiNodeSnapshot> =
         service?.snapshot(expectedPackage) ?: serviceDisabled()
+
+    /** 整次定屏回放的观察均通过同一服务取得，服务失效直接停止。 */
+    fun snapshotOnDisplay(displayId: Int): AccessibilityResult<UiNodeSnapshot> =
+        service?.snapshotOnDisplay(displayId) ?: serviceDisabled()
+
+    /** 仅用于动作前等待，实际提交仍由原触摸监视器裁决。 */
+    internal fun hasPendingAction(): Boolean = service?.hasPendingAction() == true
 
     fun execute(
         command: AccessibilityCommand,

@@ -373,6 +373,107 @@
       }
     },
     {
+      "name": "authorized replay without display",
+      "schema": "bridge-request.schema.json",
+      "data": {
+        "jsonrpc": "2.0",
+        "id": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "requestId": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "protocolVersion": "1.0",
+        "method": "recording.replay",
+        "params": {
+          "scriptId": "18dfcab2-2ca3-4de5-a0fd-97b11fc48b63",
+          "idempotencyKey": "16ddc19c-d71f-49aa-b2cc-b02979114345"
+        },
+        "deadlineMs": 10000,
+        "token": "fixture-only-no-real-session-token"
+      }
+    },
+    {
+      "name": "authorized replay on the primary display",
+      "schema": "bridge-request.schema.json",
+      "data": {
+        "jsonrpc": "2.0",
+        "id": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "requestId": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "protocolVersion": "1.0",
+        "method": "recording.replay",
+        "params": {
+          "scriptId": "18dfcab2-2ca3-4de5-a0fd-97b11fc48b63",
+          "displayId": 0,
+          "idempotencyKey": "16ddc19c-d71f-49aa-b2cc-b02979114345"
+        },
+        "deadlineMs": 10000,
+        "token": "fixture-only-no-real-session-token"
+      }
+    },
+    {
+      "name": "authorized replay on a virtual display",
+      "schema": "bridge-request.schema.json",
+      "data": {
+        "jsonrpc": "2.0",
+        "id": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "requestId": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "protocolVersion": "1.0",
+        "method": "recording.replay",
+        "params": {
+          "scriptId": "18dfcab2-2ca3-4de5-a0fd-97b11fc48b63",
+          "displayId": 2,
+          "idempotencyKey": "16ddc19c-d71f-49aa-b2cc-b02979114345"
+        },
+        "deadlineMs": 10000,
+        "token": "fixture-only-no-real-session-token"
+      }
+    },
+    {
+      "name": "bridge replay display capability",
+      "schema": "capability.schema.json",
+      "data": {
+        "name": "recording.replay.displayId",
+        "version": "1.0.0",
+        "available": true,
+        "permission": "granted"
+      }
+    },
+    {
+      "name": "closed replay display reports the interrupted step",
+      "schema": "cli-envelope.schema.json",
+      "data": {
+        "schemaVersion": "1.0",
+        "requestId": "4fee77b8-d6ae-46fd-9d8a-4d2086a74a07",
+        "ok": false,
+        "data": null,
+        "error": {
+          "code": "DISPLAY_NOT_FOUND",
+          "message": "The replay display is no longer available",
+          "retryable": false,
+          "details": {
+            "displayId": 2,
+            "stepId": "ade07654-cc60-4073-83ac-000000000502"
+          }
+        },
+        "meta": { "durationMs": 4310 }
+      }
+    },
+    {
+      "name": "locked display stops replay",
+      "schema": "error.schema.json",
+      "data": {
+        "code": "DEVICE_LOCKED",
+        "message": "The device is credential-locked.",
+        "retryable": false
+      }
+    },
+    {
+      "name": "legacy app cannot replay on a specified display",
+      "schema": "error.schema.json",
+      "data": {
+        "code": "CAPABILITY_UNAVAILABLE",
+        "message": "The App does not support recording.replay.displayId.",
+        "retryable": false
+      }
+    },
+    {
       "name": "bridge success response",
       "schema": "bridge-response.schema.json",
       "data": {
@@ -500,6 +601,63 @@
     }
   ],
   "invalid": [
+    {
+      "name": "null display is not an omitted display on replay",
+      "schema": "bridge-request.schema.json",
+      "expectedError": "$.params.displayId: type expected integer",
+      "data": {
+        "jsonrpc": "2.0",
+        "id": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "requestId": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "protocolVersion": "1.0",
+        "method": "recording.replay",
+        "params": {
+          "scriptId": "18dfcab2-2ca3-4de5-a0fd-97b11fc48b63",
+          "displayId": null,
+          "idempotencyKey": "16ddc19c-d71f-49aa-b2cc-b02979114345"
+        },
+        "deadlineMs": 10000,
+        "token": "fixture-only-no-real-session-token"
+      }
+    },
+    {
+      "name": "negative display is rejected on replay",
+      "schema": "bridge-request.schema.json",
+      "expectedError": "$.params.displayId: minimum is 0",
+      "data": {
+        "jsonrpc": "2.0",
+        "id": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "requestId": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "protocolVersion": "1.0",
+        "method": "recording.replay",
+        "params": {
+          "scriptId": "18dfcab2-2ca3-4de5-a0fd-97b11fc48b63",
+          "displayId": -1,
+          "idempotencyKey": "16ddc19c-d71f-49aa-b2cc-b02979114345"
+        },
+        "deadlineMs": 10000,
+        "token": "fixture-only-no-real-session-token"
+      }
+    },
+    {
+      "name": "overflowing display is rejected on replay",
+      "schema": "bridge-request.schema.json",
+      "expectedError": "$.params.displayId: maximum is 2147483647",
+      "data": {
+        "jsonrpc": "2.0",
+        "id": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "requestId": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "protocolVersion": "1.0",
+        "method": "recording.replay",
+        "params": {
+          "scriptId": "18dfcab2-2ca3-4de5-a0fd-97b11fc48b63",
+          "displayId": 2147483648,
+          "idempotencyKey": "16ddc19c-d71f-49aa-b2cc-b02979114345"
+        },
+        "deadlineMs": 10000,
+        "token": "fixture-only-no-real-session-token"
+      }
+    },
     {
       "name": "display capability names are case sensitive",
       "schema": "capability.schema.json",

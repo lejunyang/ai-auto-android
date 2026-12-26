@@ -155,6 +155,16 @@ aactl recording list --device SERIAL --json
 aactl recording replay --device SERIAL --script 123e4567-e89b-42d3-a456-426614174000 --json
 ```
 
+人工确认后，如需指定显示，用下面的命令。先核对 helper 归属，在目标屏启动并观察脚本允许的应用。将示例编号 2 换成当前显示编号。
+
+```bash
+aactl recording replay --device SERIAL --script 123e4567-e89b-42d3-a456-426614174000 --display 2 --json
+```
+
+显式 0 只用主屏，省略延续旧行为。正数要求预先启动应用，不支持脚本内启停应用、全局动作或视觉步骤。
+显示编号不随脚本保存。旧 App 缺少 `recording.replay.displayId` 时返回 `CAPABILITY_UNAVAILABLE`。
+缺少能力或关屏时停止，检查可用的 `error.details.report` 和最新同屏状态，禁止删掉参数重试。
+
 使用 MCP 时，可通过只读 `android_observe` 工具获取脱敏摘要：
 
 ```json
@@ -175,7 +185,7 @@ MCP的七类直连动作与等待/断言/滚动直到接受displayId。0明确�
 先用 `observe semantic --display N` 或 `observe hierarchy --display N` 获取最新代号并核对目标包和控件。
 MCP 的 `android_bridge_action`、`android_bridge_set_text` 接受同义的 `displayId`、`expectGeneration`。
 编号 0 指主屏，拒绝 null。s1- 要显式显示，h1- 重读层级。旧 App 缺 `action.execute.displayId`
-报 CAPABILITY_MISSING。代号漂移或目标关闭时先停下，不能删掉参数改向主屏。正数禁止全局动作、按键、IME 与剪贴板。
+报 CAPABILITY_UNAVAILABLE。代号漂移或目标关闭时先停下，不能删掉参数改向主屏。正数禁止全局动作、按键、IME 与剪贴板。
 
 ```json
 {"device":"SERIAL","action":"ui.setText","displayId":2,"text":"Ascii"}

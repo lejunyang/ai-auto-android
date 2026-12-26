@@ -44,6 +44,7 @@
     <string name="dialog_open_state">DIALOG:OPEN</string>
     <string name="open_second_page_description">Fixture open second page target</string>
     <string name="open_second_page_label">Open page 2</string>
+    <string name="return_first_page_label">Return to page 1</string>
     <string name="open_third_page_description">Fixture open third page target</string>
     <string name="open_third_page_label">Open page 3</string>
     <string name="mark_home_description">Fixture mark Home navigation target</string>

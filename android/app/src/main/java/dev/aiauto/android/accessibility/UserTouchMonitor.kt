@@ -151,6 +151,11 @@ internal class UserTouchMonitor(
 
     fun requiresStrictAttribution(): Boolean = true
 
+    /** 只观察原有归因期限，不提前释放或接管其他动作的事件预算。 */
+    @Synchronized
+    internal fun hasPendingAction(): Boolean =
+        expectedAction?.let { nowMs() <= it.expiresAtMs } == true
+
     /**
      * 判断给定事件预算里是否有本监视器真正会观察的事件类型。
      *

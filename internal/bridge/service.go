@@ -414,19 +414,37 @@ func (s *Service) Replay(
 	device string,
 	scriptID string,
 ) (json.RawMessage, error) {
+	return s.replay(ctx, device, scriptID, nil)
+}
+
+// DisplayReplay 仅向声明支持本次定屏回放的 App 提交脚本，显式主屏同样需要协商。
+func (s *Service) DisplayReplay(ctx context.Context, device string, displayID int, scriptID string) (json.RawMessage, error) {
+	if displayID < 0 || displayID > 2147483647 {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "Invalid display ID.", false, map[string]any{"field": "displayId"})
+	}
+	const capability = "recording.replay.displayId"
+	available, err := s.capabilityAvailable(ctx, device, capability)
+	if err != nil {
+		return nil, err
+	}
+	if !available {
+		return nil, apperr.New(apperr.CodeCapabilityMissing,
+			"The Android app cannot replay on a specific display. Update it and enable its accessibility service.",
+			false, map[string]any{"capability": capability})
+	}
+	return s.replay(ctx, device, scriptID, &displayID)
+}
+
+func (s *Service) replay(ctx context.Context, device, scriptID string, displayID *int) (json.RawMessage, error) {
 	idempotencyKey, err := newRequestID()
 	if err != nil {
 		return nil, err
 	}
-	return s.call(
-		ctx,
-		device,
-		"recording.replay",
-		map[string]any{
-			"scriptId":       scriptID,
-			"idempotencyKey": idempotencyKey,
-		},
-	)
+	params := map[string]any{"scriptId": scriptID, "idempotencyKey": idempotencyKey}
+	if displayID != nil {
+		params["displayId"] = *displayID
+	}
+	return s.call(ctx, device, "recording.replay", params)
 }
 
 // Close 关闭远端会话，并无条件尝试移除转发和本地 token。

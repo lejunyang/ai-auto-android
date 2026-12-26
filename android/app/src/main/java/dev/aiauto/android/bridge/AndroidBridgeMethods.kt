@@ -115,27 +115,27 @@ interface RecordingBridgeGateway {
 
     fun list(): List<AutomationScriptSummary>
 
-    fun replay(scriptId: String): ReplayReport?
+    fun replay(scriptId: String, displayId: Int? = null): ReplayReport?
 }
 
 class RuntimeRecordingBridgeGateway(
     private val store: RecordingScriptStore,
 ) : RecordingBridgeGateway {
-    private val replayEngine by lazy {
+    // 每次回放创建独立网关，条件与动作共享同一不可变的显示目标。
+    private fun replayEngine(displayId: Int?) =
         ReplayEngine(
-            gateway = AndroidReplayGateway(),
+            gateway = AndroidReplayGateway(displayId = displayId),
             secretResolver = object : SecretResolver {
                 override fun resolve(alias: String): String? = null
             },
         )
-    }
 
     override fun isAvailable(): Boolean = AccessibilityRuntime.isAvailable()
 
     override fun list(): List<AutomationScriptSummary> = store.list()
 
-    override fun replay(scriptId: String): ReplayReport? =
-        store.get(scriptId)?.let { script -> replayEngine.replay(script) }
+    override fun replay(scriptId: String, displayId: Int?): ReplayReport? =
+        store.get(scriptId)?.let { script -> replayEngine(displayId).replay(script) }
 }
 
 class AndroidBridgeMethods(
@@ -291,6 +291,12 @@ class AndroidBridgeMethods(
             ),
             BridgeCapability(
                 name = "recording.replay",
+                available = recordingAvailable,
+                permission = if (recordingAvailable) "granted" else "denied",
+                reason = if (recordingAvailable) null else accessibilityReason,
+            ),
+            BridgeCapability(
+                name = REPLAY_DISPLAY_CAPABILITY,
                 available = recordingAvailable,
                 permission = if (recordingAvailable) "granted" else "denied",
                 reason = if (recordingAvailable) null else accessibilityReason,
@@ -597,8 +603,9 @@ class AndroidBridgeMethods(
         requireKeys(
             params,
             required = setOf("scriptId", "idempotencyKey"),
-            optional = emptySet(),
+            optional = setOf("displayId"),
         )
+        val displayId = params["displayId"]?.requireDisplayId()
         if (!recording.isAvailable()) {
             throw BridgeException(
                 code = BridgeErrorCode.CAPABILITY_UNAVAILABLE,
@@ -614,7 +621,7 @@ class AndroidBridgeMethods(
         if (!UUID.matches(idempotencyKey)) {
             throw invalidArgument("idempotencyKey must be a UUID.")
         }
-        return recording.replay(scriptId)?.toJson()
+        return recording.replay(scriptId, displayId)?.toJson()
             ?: throw BridgeException(
                 code = BridgeErrorCode.SCRIPT_NOT_FOUND,
                 message = "The requested recording script was not found.",
@@ -792,6 +799,7 @@ private fun ActionExecution.toJson(): JsonObject = buildJsonObject {
     private fun AccessibilityError.toBridgeException(): BridgeException {
         val bridgeCode = when (code) {
             AccessibilityErrorCode.SERVICE_DISABLED,
+            AccessibilityErrorCode.DISPLAY_NOT_FOUND,
             AccessibilityErrorCode.WINDOW_UNAVAILABLE,
             AccessibilityErrorCode.SNAPSHOT_FAILED,
             AccessibilityErrorCode.SCREENSHOT_NOT_SUPPORTED,

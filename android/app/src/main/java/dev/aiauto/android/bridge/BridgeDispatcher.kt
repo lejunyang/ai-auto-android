@@ -20,6 +20,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 internal const val ACTION_DISPLAY_CAPABILITY = "action.execute.displayId"
+internal const val REPLAY_DISPLAY_CAPABILITY = "recording.replay.displayId"
 
 /** 仅缺少字段表示旧调用。显式 null、字符串和溢出值都不能变成主屏请求。 */
 internal fun JsonElement.requireDisplayId(): Int =
@@ -182,15 +183,20 @@ class BridgeDispatcher(
                 message = "LAN handshake already completed connection authentication.",
             )
         }
-        if (request.method == METHOD_ACTION_EXECUTE) {
-            request.params["displayId"]?.let { requireLanActionDisplay(it.requireDisplayId()) }
+        val displayCapability = when (request.method) {
+            METHOD_ACTION_EXECUTE -> ACTION_DISPLAY_CAPABILITY
+            METHOD_RECORDING_REPLAY -> REPLAY_DISPLAY_CAPABILITY
+            else -> null
+        }
+        if (displayCapability != null) {
+            request.params["displayId"]?.let { requireLanDisplay(it.requireDisplayId(), displayCapability) }
         }
         return routeMethod(request)
     }
 
     /** LAN 没有 rpc.hello 和电脑端的 displayd 归属证明，认证令牌也不能证明目标屏归属。 */
-    private fun requireLanActionDisplay(displayId: Int) {
-        if (methodHandler.capabilities().none { it.name == ACTION_DISPLAY_CAPABILITY && it.available }) {
+    private fun requireLanDisplay(displayId: Int, capability: String) {
+        if (methodHandler.capabilities().none { it.name == capability && it.available }) {
             throw BridgeException(
                 code = BridgeErrorCode.CAPABILITY_UNAVAILABLE,
                 message = "The bridge does not support display-specific actions.",

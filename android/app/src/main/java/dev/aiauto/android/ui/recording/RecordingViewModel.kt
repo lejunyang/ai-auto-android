@@ -5,6 +5,11 @@ package dev.aiauto.android.ui.recording
  */
 
 import android.content.Context
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.view.Display
+import android.view.WindowManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -20,6 +25,7 @@ import dev.aiauto.android.automation.recording.RecordingStateMachine
 import dev.aiauto.android.automation.recording.RecordingStatus
 import dev.aiauto.android.automation.recording.ReplayEngine
 import dev.aiauto.android.automation.recording.SecretResolver
+import dev.aiauto.android.automation.recording.ScriptEnvironment
 import dev.aiauto.android.automation.recording.ScriptEnvironmentProvider
 import dev.aiauto.android.automation.recording.replay.visual.AndroidVisualReplayActionExecutor
 import dev.aiauto.android.automation.recording.replay.visual.ExplicitVisualReplayExecutor
@@ -45,6 +51,9 @@ data class RecordingUiState(
     val nameInput: String = "",
     val targetPackagesInput: String = "",
     val selectedScriptId: String? = null,
+    val secondaryDisplayIds: List<Int> = emptyList(),
+    val selectedDisplayId: Int = Display.DEFAULT_DISPLAY,
+    val displayUnavailable: Boolean = false,
 ) {
     val selectedScript: AutomationScript?
         get() = recording.selectedScript?.takeIf { it.id == selectedScriptId }
@@ -56,6 +65,8 @@ data class RecordingUiState(
 class RecordingViewModel(
     private val coordinator: RecordingCoordinator,
     private val environmentProvider: ScriptEnvironmentProvider,
+    private val displayManager: DisplayManager? = null,
+    private val captureDisplay: (Display) -> ScriptEnvironment = { error("缺少显示环境") },
 ) : ViewModel() {
     private val mutableUiState = MutableStateFlow(
         RecordingUiState(recording = coordinator.state.value),
@@ -64,7 +75,19 @@ class RecordingViewModel(
 
     val uiState: StateFlow<RecordingUiState> = mutableUiState.asStateFlow()
 
+    // 用户切换到目标应用时录制页会进入后台，关屏监听必须随 ViewModel 而非可见页面存活。
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = refreshDisplays()
+        override fun onDisplayChanged(displayId: Int) = refreshDisplays()
+        override fun onDisplayRemoved(displayId: Int) {
+            coordinator.onDisplayRemoved(displayId)
+            refreshDisplays()
+        }
+    }
+
     init {
+        displayManager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        refreshDisplays()
         viewModelScope.launch {
             coordinator.state.collect { recordingState ->
                 mutableUiState.update { current ->
@@ -91,7 +114,34 @@ class RecordingViewModel(
         }
     }
 
+    private fun refreshDisplays() {
+        // 公开接口只提供应用可见的显示，不能用名称或编号认定 helper 归属。
+        val ids = displayManager?.displays.orEmpty()
+            .filter { it.displayId > 0 && it.isValid }
+            .map { it.displayId }
+            .sorted()
+        mutableUiState.update {
+            it.copy(
+                secondaryDisplayIds = ids,
+                displayUnavailable = it.displayUnavailable ||
+                    (it.selectedDisplayId != 0 && it.selectedDisplayId !in ids),
+            )
+        }
+    }
+
+    fun selectDisplay(displayId: Int) {
+        if (coordinator.state.value.draft.status != RecordingStatus.IDLE) return
+        // 移除回调可能先于旧控件的点击到达。保留失效的选择，让用户明确改选，避免误录主屏。
+        mutableUiState.update {
+            it.copy(
+                selectedDisplayId = displayId,
+                displayUnavailable = displayId != 0 && displayId !in it.secondaryDisplayIds,
+            )
+        }
+    }
+
     fun openNewRecording() {
+        if (coordinator.state.value.draft.status != RecordingStatus.IDLE) return
         awaitingFinishedScript = false
         mutableUiState.update {
             it.copy(
@@ -99,6 +149,8 @@ class RecordingViewModel(
                 nameInput = "",
                 targetPackagesInput = "",
                 selectedScriptId = null,
+                selectedDisplayId = Display.DEFAULT_DISPLAY,
+                displayUnavailable = false,
             )
         }
     }
@@ -121,13 +173,28 @@ class RecordingViewModel(
         val state = mutableUiState.value
         val name = state.nameInput.trim()
         val targetPackages = parseTargetPackages(state.targetPackagesInput)
-        if (name.isEmpty() || targetPackages.isEmpty()) {
+        if (name.isEmpty() || targetPackages.isEmpty() || state.displayUnavailable) {
             return
+        }
+        val displayId = state.selectedDisplayId
+        val environment = if (displayId == Display.DEFAULT_DISPLAY) {
+            environmentProvider.capture()
+        } else {
+            // 列表可能已过时。只从指定显示读取录制环境，失效时保留选择，等用户重新指定。
+            runCatching {
+                val display = checkNotNull(displayManager?.getDisplay(displayId))
+                check(display.isValid && display.displayId == displayId)
+                captureDisplay(display)
+            }.getOrElse {
+                mutableUiState.update { it.copy(displayUnavailable = true) }
+                return
+            }
         }
         coordinator.start(
             name = name,
             targetPackages = targetPackages,
-            environment = environmentProvider.capture(),
+            environment = environment,
+            displayId = displayId,
         )
     }
 
@@ -215,6 +282,7 @@ class RecordingViewModel(
 
     override fun onCleared() {
         // ViewModel 离开导航栈时必须释放录制 sink 和协程，避免后台继续接收目标 App 事件。
+        displayManager?.unregisterDisplayListener(displayListener)
         coordinator.close()
         super.onCleared()
     }
@@ -243,6 +311,12 @@ class RecordingViewModel(
                     return RecordingViewModel(
                         coordinator = coordinator,
                         environmentProvider = AndroidScriptEnvironmentProvider(applicationContext),
+                        displayManager = applicationContext.getSystemService(DisplayManager::class.java),
+                        captureDisplay = { display ->
+                            val window = applicationContext.createDisplayContext(display)
+                                .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
+                            AndroidScriptEnvironmentProvider(window).capture()
+                        },
                     ) as T
                 }
             }

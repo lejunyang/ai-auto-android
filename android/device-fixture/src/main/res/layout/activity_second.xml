@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 配置用途：提供第二页稳定状态和进入第三页的语义动作，依赖平台维护返回栈。 -->
+<!-- 配置用途：提供进入第三页及关闭当前 Activity 的语义动作，便于在无全局返回的显示上验收。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -21,4 +21,10 @@
         android:layout_height="48dp"
         android:contentDescription="@string/open_third_page_description"
         android:text="@string/open_third_page_label" />
+
+    <Button
+        android:id="@+id/return_first_page_target"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:text="@string/return_first_page_label" />
 </LinearLayout>

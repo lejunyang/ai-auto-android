@@ -11,7 +11,7 @@
       "maxLength": 128,
       "anyOf": [
         { "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$" },
-        { "enum": ["ui.snapshot.displayId", "action.execute.displayId"] }
+        { "enum": ["ui.snapshot.displayId", "action.execute.displayId", "recording.replay.displayId"] }
       ]
     },
     "version": {

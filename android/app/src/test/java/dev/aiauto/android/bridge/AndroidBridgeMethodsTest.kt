@@ -236,7 +236,33 @@ class AndroidBridgeMethodsTest {
         )
 
         assertEquals(scriptId, recording.lastScriptId)
+        assertEquals(null, recording.lastDisplayId)
         assertEquals(JsonPrimitive(true), result["succeeded"])
+    }
+
+    @Test
+    fun `explicit replay advertises its own capability and validates display before reading script`() {
+        val context = mockk<Context>()
+        every { context.applicationContext } returns context
+        val recording = FakeRecordingGateway()
+        val methods = AndroidBridgeMethods(context, recording, UnavailableGateway())
+        fun replay(display: String) = methods.handle(
+            "recording.replay",
+            buildJsonObject {
+                put("scriptId", "123e4567-e89b-42d3-a456-426614174000")
+                put("idempotencyKey", "123e4567-e89b-42d3-a456-426614174001")
+                put("displayId", Json.parseToJsonElement(display))
+            },
+        )
+        for (id in listOf("-1", "null", "true", "1.5", "\"7\"", "2147483648")) {
+            assertEquals(BridgeErrorCode.INVALID_ARGUMENT, assertThrows(BridgeException::class.java) { replay(id) }.code)
+        }
+        assertEquals(null, recording.lastScriptId)
+        assertTrue(methods.capabilities().any { it.name == "recording.replay.displayId" && it.available })
+        for (id in listOf(0, 4)) {
+            assertEquals(BridgeErrorCode.SCRIPT_NOT_FOUND, assertThrows(BridgeException::class.java) { replay("$id") }.code)
+            assertEquals(id, recording.lastDisplayId)
+        }
     }
 
     @Test
@@ -615,6 +641,7 @@ class AndroidBridgeMethodsTest {
         private val report: ReplayReport? = null,
     ) : RecordingBridgeGateway {
         var lastScriptId: String? = null
+        var lastDisplayId: Int? = null
         var listCalls = 0
 
         override fun isAvailable(): Boolean = true
@@ -624,8 +651,9 @@ class AndroidBridgeMethodsTest {
             return summaries
         }
 
-        override fun replay(scriptId: String): ReplayReport? {
+        override fun replay(scriptId: String, displayId: Int?): ReplayReport? {
             lastScriptId = scriptId
+            lastDisplayId = displayId
             return report
         }
     }

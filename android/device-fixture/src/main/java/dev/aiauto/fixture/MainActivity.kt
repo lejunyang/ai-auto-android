@@ -288,6 +288,8 @@ class SecondActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_second)
+        // 只关闭本屏当前页面，避免借用可能作用于其他屏的系统返回。
+        findViewById<View>(R.id.return_first_page_target).setOnClickListener { finish() }
         findViewById<View>(R.id.open_third_page_target).setOnClickListener {
             startActivity(Intent(this, ThirdActivity::class.java))
         }

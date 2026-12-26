@@ -20,6 +20,25 @@ import org.junit.Test
 
 class UserTouchMonitorTest {
     @Test
+    fun `replay readiness observes attribution without consuming its budget`() {
+        var now = 100L
+        val monitor = UserTouchMonitor(notifyUserTouch = { error("Unexpected user touch") }, nowMs = { now })
+        val click = AccessibilityEvent.TYPE_VIEW_CLICKED
+        val target = identity().copy(displayId = 4)
+        val token = checkNotNull(monitor.armAutomationAction(target, eventBudgets(click)))
+        assertTrue(monitor.hasPendingAction())
+        assertTrue(monitor.commitAutomationAction(token))
+        assertTrue(monitor.hasPendingAction())
+        assertFalse(monitor.onLegacyInteraction(signal(click, target)))
+        assertFalse(monitor.hasPendingAction())
+        checkNotNull(monitor.armAutomationAction(target, eventBudgets(click), timeoutMs = 100L))
+        now = 200
+        assertTrue(monitor.hasPendingAction())
+        now++
+        assertFalse(monitor.hasPendingAction())
+    }
+
+    @Test
     fun `unknown event display after window closes matches only the legacy primary action`() {
         for (display in listOf(null, 4)) {
             var notifications = 0

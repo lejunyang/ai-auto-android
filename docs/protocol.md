@@ -44,7 +44,7 @@ Schema 位于 [`../protocol/schema/v1/`](../protocol/schema/v1/)，运行限制�
 `display start/stop` 仅由操作员 CLI 提供；MCP 的 android_display_list/status/create/close
 提供独立风险门下的屏幕管理。观察的 screenshot/hierarchy/semantic、七类直连动作、Bridge 选择器动作与文本写入、等待/断言/滚动直到接受可选
 displayId（CLI为--display）；0明确主屏且不查helper，正整数先核对归属。视觉候选与原子视觉动作只接受正整数。
-其它工具拒绝该参数。
+CLI 的 `recording replay` 也支持 `--display`，MCP 回放仍拒绝执行。其它工具拒绝该参数。
 create 的 focus 枚举 isolated/steal，默认 isolated；list/status返回focus、focusIsolated。
 API33如实false；API34+ isolated保护主屏输入但息屏无层级/虚拟屏无IME，steal可息屏读层级
 但会打断主屏输入。动作面及参数详见[虚拟显示操作](virtual-display.md)。
@@ -196,12 +196,12 @@ token 过期、错误或被 App 撤销时，本地记录会在相应错误后清
 | text.insert | token | 在displayId指定显示的焦点输入框光标处插入Unicode文本（1..10000 UTF-8字节）；读不到原文时整框替换，回mode=insert/replace |
 | visual.action.execute | token+有效test-only授权 | 仅debug disposable emulator的attested原子视觉执行 |
 | recording.list | token | 脱敏摘要，不返回步骤/变量/secret |
-| recording.replay | token | 回放App私有脚本UUID，仍受本地策略 |
+| recording.replay | token | 回放 App 私有脚本 UUID，可选 displayId，仍受本地策略 |
 
 当前hello能力按AndroidBridgeMethods.capabilities()逐项为：bridge.rpc、device.info、
 recording.list、ui.snapshot、ui.snapshot.displayId、ui.foreground、action.execute、action.execute.displayId、action.gesture.composite、
 action.node.extended、action.ime.show、action.text.editing、action.pressKey、action.global.extended、
-visual.action.execute、text.insert、recording.replay。ui.windows与ui.transientMessages现有方法，但没有
+visual.action.execute、text.insert、recording.replay、recording.replay.displayId。ui.windows与ui.transientMessages现有方法，但没有
 各自同名的独立hello能力项；不可按方法名猜capability。无障碍/视觉/回放按实际可用性上报，
 visual.action.execute还要求授权的debug一次性模拟器；action.pressKey仅可靠发送MOVE_HOME/MOVE_END。
 
@@ -209,7 +209,7 @@ visual.action.execute还要求授权的debug一次性模拟器；action.pressKey
 
 `params.displayId` 为 0..2147483647 的整数，禁止 null 和字符串。省略时保留原请求字节与路由。
 显式 0 只取主屏，正数只取指定显示。电脑端查 `device.info` 的 `action.execute.displayId`，
-不可用则返回 `CAPABILITY_MISSING`，不发动作。正数由电脑端在调用前后核对 displayd 归属，
+不可用则返回 `CAPABILITY_UNAVAILABLE`，不发动作。正数由电脑端在调用前后核对 displayd 归属，
 已关闭或未知编号报 `DISPLAY_NOT_FOUND`。App 提交前按目标显示筛选窗口、校验白名单、重取节点并绑定触摸归因。
 动作成功提交后，关窗、跳页或切换应用不会改变 App 的提交结果。回执不包含后续界面内容，效果须另行观察。
 提交前凭据锁定和非白名单回 `PERMISSION_DENIED`，虚拟屏的全局动作、按键、IME 与剪贴板回
@@ -219,6 +219,22 @@ visual.action.execute还要求授权的debug一次性模拟器；action.pressKey
 CLI 的 `--expect-generation` 与 MCP 的 `expectGeneration` 只在电脑端核对，不进入 RPC。
 带显示时按前缀重读同屏语义快照（s1-）或层级（h1-），不符报 `OBSERVATION_STALE`，不提交动作。
 语义代号不能省略显示，失败不得改派。示例见[按显示操作控件](virtual-display.md#按显示操作控件)。
+
+### recording.replay 的显示目标
+
+请求仍要求 UUID `scriptId` 和 `idempotencyKey`，可选 `displayId` 为 0..2147483647 的整数。
+显式 null、负数、字符串和越界值均拒绝。编号不入脚本。省略时不新增能力查询或请求字段，
+沿用既有回放和报告。显式 0 只取主屏。任一显式编号均先检查 `device.info` 的
+`recording.replay.displayId`，缺失或不可用时 CLI 返回 `CAPABILITY_UNAVAILABLE`，不会发送回放。
+正数调用前后由电脑验证归属。LAN 认证后检查独立能力，正数返回 `PERMISSION_DENIED`。
+
+虚拟屏仅允许语义点击、长按、设值、滚动及 `ui.wait`、`ui.assert`。全脚本预检不通过时，
+App 的回放报告含首个不支持步骤的 `stepId`、`attempts:0`、`errorCode:CAPABILITY_UNAVAILABLE`
+及序号，未执行前缀。定屏等待不把空窗口当作 `notExists`。丢屏或锁屏停止，
+报告标明 `DISPLAY_NOT_FOUND` 或 `DEVICE_LOCKED`。后置验证失败保留已提交动作的 `route`。
+App 仍用 `succeeded:false` 表示回放失败。显式定屏的 CLI 将失败转为非零退出，
+有报告时保留在 `error.details.report`，有失败步骤时另给 `error.details.stepId`。
+只在返回前失去归属时，原成功报告仍保留。参见[录制与回放](virtual-display.md#按显示录制和回放)。
 
 `recording.list` 直接读取 App 私有 `RecordingScriptStore`，桥启动后可用；它只返回
 `id`、`name`、`targetPackages`、`stepCount`、`createdAt` 和 `requirements`。

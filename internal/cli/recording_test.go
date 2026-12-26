@@ -1,6 +1,6 @@
 package cli
 
-// 测试用途：本文件验证录制列表依赖已建立 Bridge 会话并始终要求明确设备。
+// 测试用途：验证录制命令的设备和显示参数、Bridge 能力探测及旧版回放行为。
 
 import (
 	"context"
@@ -8,8 +8,72 @@ import (
 	"os"
 	"testing"
 
+	"github.com/lejunyang/ai-auto-android/internal/apperr"
 	"github.com/lejunyang/ai-auto-android/internal/bridge"
 )
+
+// 主屏 0 也要先探测能力；省略参数保留旧版失败报告的成功信封和退出码。
+func TestRecordingReplayExplicitPrimaryChecksCapabilityAndFailure(t *testing.T) {
+	const script = "123e4567-e89b-42d3-a456-426614174000"
+	for _, tc := range []struct {
+		flags       []string
+		info        string
+		exit, calls int
+		code        string
+	}{
+		{nil, "[]", 0, 1, ""},
+		{[]string{"--display", "0"}, "[]", apperr.ExitUnsupported, 1, "CAPABILITY_UNAVAILABLE"},
+		{[]string{"--display=0"}, `[{"name":"recording.replay.displayId","available":true}]`, apperr.ExitDevice, 2, "ACTION_FAILED"},
+	} {
+		executor := &scriptedExecutor{}
+		app, stdout := testApp(executor, "")
+		rpc := &cliBridgeClient{callResult: json.RawMessage(`{
+			"capabilities":` + tc.info + `,"scriptId":"` + script + `","succeeded":false,
+			"steps":[{"stepId":"wait","status":"failed","errorCode":"CONDITION_TIMEOUT","message":"timeout"}]
+		}`)}
+		app.BridgeClient = rpc
+		app.BridgeStore = &cliSessionStore{session: cliValidSession(), exists: true}
+		args := []string{"recording", "replay", "--device", "SERIAL", "--script", script, "--json"}
+		exit := app.Run(context.Background(), append(args, tc.flags...))
+		if exit != tc.exit || rpc.callCount != tc.calls || len(executor.calls) != 0 {
+			t.Fatalf("flags=%v exit=%d rpc=%d adb=%v out=%s", tc.flags, exit, rpc.callCount, executor.calls, stdout)
+		}
+		e := decodeEnvelope(t, stdout.Bytes())
+		if tc.code == "" {
+			if !e.OK || e.Data.(map[string]any)["succeeded"] != false {
+				t.Fatalf("legacy report=%s", stdout)
+			}
+		} else if e.OK || e.Error.Code != tc.code || tc.calls == 2 && e.Error.Details["stepId"] != "wait" {
+			t.Fatalf("flags=%v failure=%s", tc.flags, stdout)
+		}
+	}
+}
+
+func TestRecordingReplayDisplayForwardsPositiveID(t *testing.T) {
+	app, stdout := testApp(&scriptedExecutor{}, "")
+	automation := &actionCapturingAutomation{}
+	app.Automation = automation
+	args := []string{"recording", "replay", "--display", "7", "--device", "SERIAL", "--script", "123e4567-e89b-42d3-a456-426614174000", "--json"}
+	if app.Run(context.Background(), args) != 0 || len(automation.replays) != 1 ||
+		automation.replays[0].DisplayID == nil || *automation.replays[0].DisplayID != 7 {
+		t.Fatalf("replays=%v out=%s", automation.replays, stdout)
+	}
+}
+
+func TestRecordingReplayDisplayRejectsBadArguments(t *testing.T) {
+	for _, flags := range [][]string{
+		{"--display", "-1"}, {"--display=2147483648"}, {"--display", "7.5"},
+		{"--display"}, {"--display="}, {"--display", "0", "--display=7"},
+	} {
+		app, stdout := testApp(&scriptedExecutor{}, "")
+		automation := &actionCapturingAutomation{}
+		app.Automation = automation
+		args := []string{"recording", "replay", "--device", "SERIAL", "--script", "123e4567-e89b-42d3-a456-426614174000", "--json"}
+		if app.Run(context.Background(), append(args, flags...)) != apperr.ExitArgument || len(automation.replays) != 0 {
+			t.Fatalf("flags=%v rpc=%v out=%s", flags, automation.replays, stdout)
+		}
+	}
+}
 
 func TestRecordingListUsesStoredBridgeSessionAndParsesAppResponse(t *testing.T) {
 	fixture, err := os.ReadFile("../bridge/testdata/recording-list-result.json")

@@ -128,7 +128,7 @@ aactl display stop --device SERIAL --json
 ## 按显示操作控件
 
 在 App 启用无障碍、允许目标包并通过 `bridge open` 配对。检查 `bridge info` 中
-`action.execute.displayId` 可用，旧版缺失时电脑报 `CAPABILITY_MISSING`，不提交动作。
+`action.execute.displayId` 可用，旧版缺失时电脑报 `CAPABILITY_UNAVAILABLE`，不提交动作。
 将下例的 N 替换为实际编号，GENERATION 替换为刚从同一显示读取的代号。
 
 ~~~bash
@@ -146,6 +146,37 @@ aactl observe semantic --device SERIAL --display N --json
 - 提交前拒绝凭据锁定和非白名单。正数不允许全局动作、按键、`ime.show` 或剪贴板。LAN 没有可核验的 helper 归属，正数动作会被拒绝。
 - 点击成功后，关窗、跳页或切换应用不会改变 App 的提交回执。回执不含新界面的内容。请重新观察同一显示验证效果，窗口过渡时只重读状态，避免重复点击。
 - [API 35 实测](../.trae/specs/virtual-display-semantic-actions/progress.md)使用普通虚拟屏和夹具。steal 仍可能打断主屏焦点。定向 Bridge 动作在真机、API 33/34、虚拟摄像头屏未验。
+
+## 按显示录制和回放
+
+在 App 的技能页选择录制新技能。只有主屏时页面保持原样。系统还列出其它显示时，
+可在“录制屏幕”中选择一个编号，默认主屏。这里列出系统向 App 开放的显示，无法确认
+哪些由 helper 创建，请先用 `aactl display list --device SERIAL --json` 核对。开始后不能换屏。
+API 33+ 取事件显示编号。API 30–32 只有默认显示时，事件直接归主屏，窗口刚关闭也能录入。
+有其它显示时按窗口编号反查，查不到或归属有歧义的事件会被丢弃，请保存前核对步骤。
+录制屏关闭会停止接收事件，已录步骤仍可结束并保存。
+
+回放前在 App 中人工审核脚本，确保已配对、设备已解锁、目标包在允许列表内。以下以
+夹具为例，`N` 取当前 helper 返回的正整数，UUID 换成此次审核的脚本。
+
+~~~bash
+aactl recording list --device SERIAL --json
+aactl action launch --device SERIAL --display N --package dev.aiauto.fixture --activity .MainActivity --json
+aactl observe semantic --device SERIAL --display N --json
+aactl recording replay --device SERIAL --display N --script 123e4567-e89b-42d3-a456-426614174000 --json
+aactl observe semantic --device SERIAL --display N --json
+~~~
+
+- 编号只在本次调用生效，重建后重新获取。显式 `--display 0` 指定主屏，省略保留旧的活动窗口规则。
+  缺少 `recording.replay.displayId` 返回 `CAPABILITY_UNAVAILABLE`。不要删除选项重试。
+- 虚拟屏支持语义点击、长按、设值、滚动、等待及断言。应用启停、全局动作、视觉及纯坐标步骤
+  会在任何动作发生前被拒绝。用电脑预先启动目标应用，返回请录页面内按钮。
+- 定屏操作前最多等 2 秒，让白名单窗口、目标节点与上一动作事件就绪。条件按脚本超时轮询。
+  只重读状态，每步至多提交一次。锁屏、显示移除或条件失败时中止。失败检查
+  `error.details.stepId` 与 `error.details.report.steps`。后置条件失败可能已有动作生效，
+  关屏或归属复核失败也无法撤销动作。先重新观察，避免重复提交。
+- LAN 拒绝正数回放。MCP 的 `android_recording_replay` 仍要求人工确认且不执行。
+  [API 35 验收记录](../.trae/specs/virtual-display-recording-replay/progress.md)仅覆盖普通模拟器显示。
 
 ## MCP 工具与参数
 
@@ -346,7 +377,7 @@ CLI 的 AACTL_ADB_PATH 指向实际 adb.exe；Git Bash 先 export MSYS_NO_PATHCO
 组休眠后必须关闭重建，其上应用内容会销毁。已在主屏运行的应用向虚拟屏启动会整体
 移过去。API33 无法查询显示组唤醒状态，真机/OEM 兼容性尚未验收。
 MCP 已提供四个虚拟屏管理工具，以及带 displayId 的截图/层级/语义观察、七类既有动作、判据与视觉工具；
-Bridge 选择器动作和文本写入也可指定显示，录制回放与 App AI 仍未接入。focus 默认 isolated，保护主屏输入，
+Bridge 选择器动作和文本写入也可指定显示。App 录制与 CLI 脚本回放支持选屏，App AI 仍未接入。focus 默认 isolated，保护主屏输入，
 但虚拟屏没有输入法且主屏息屏时读不到层级；steal 可息屏挂机，会打断主屏输入法。
 API33 两策略均无法隔离；0 明确主屏且不要求 helper。isolated 的 BACK 直接作用于应用，
 空屏返回 DISPLAY_EMPTY；无窗口输出返回 WINDOWS_UNAVAILABLE。helper 协议已升 v2，
