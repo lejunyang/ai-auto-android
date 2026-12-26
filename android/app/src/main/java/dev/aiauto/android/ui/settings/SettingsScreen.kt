@@ -1,8 +1,8 @@
 package dev.aiauto.android.ui.settings
 
 /**
- * 功能用途：C 端"我的"主页面。聚合助理就绪状态与三个配置入口
- * （AI 模型、允许操作的应用、连接电脑），所有状态由导航层注入，本页不硬编码任何状态。
+ * 功能用途：C 端"我的"主页面。聚合助理就绪状态与四个配置入口
+ * （AI 模型、允许操作的应用、连接电脑、虚拟屏服务），所有状态由导航层注入，本页不硬编码任何状态。
  */
 
 import android.Manifest
@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -79,6 +80,7 @@ import dev.aiauto.android.ui.theme.AppSpacing
  * @param onProviderClick 点击"AI 模型"入口。
  * @param onAccessibilityClick 点击"允许操作的应用"入口。
  * @param onBridgeClick 点击"连接电脑"入口。
+ * @param onDisplayHostClick 点击"虚拟屏服务"入口。
  */
 @Composable
 fun SettingsScreen(
@@ -90,6 +92,7 @@ fun SettingsScreen(
     onProviderClick: () -> Unit,
     onAccessibilityClick: () -> Unit,
     onBridgeClick: () -> Unit,
+    onDisplayHostClick: () -> Unit,
     onOverlayClick: () -> Unit,
 ) {
     // 就绪条件：模型已配置、无障碍已披露且系统服务已启用；桥接状态不参与就绪判断。
@@ -124,7 +127,7 @@ fun SettingsScreen(
             SectionHeader(title = stringResource(R.string.settings_connections))
         }
 
-        // 3. 连接与能力：三个可点击设置入口，放入同一卡片以保持视觉聚合。
+        // 3. 连接与能力：四个可点击设置入口，放入同一卡片以保持视觉聚合。
         item {
             Card(
                 modifier = Modifier
@@ -179,6 +182,16 @@ fun SettingsScreen(
                             else R.string.settings_bridge_disconnected,
                         ),
                         onClick = onBridgeClick,
+                    )
+                    Divider(modifier = Modifier.padding(horizontal = 0.dp))
+
+                    // 虚拟屏服务入口：可选能力，实际状态要连上 Shizuku 才能知道，进入页面后再查询。
+                    SettingRow(
+                        icon = Icons.Default.Tv,
+                        title = stringResource(R.string.settings_display_host_title),
+                        description = stringResource(R.string.settings_display_host_desc),
+                        status = stringResource(R.string.settings_display_host_optional),
+                        onClick = onDisplayHostClick,
                     )
                 }
             }

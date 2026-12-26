@@ -13,6 +13,10 @@ import (
 
 func TestDisplaydIdentityRequiresShellAndSocketInode(t *testing.T) {
 	socket := "000: 00000002 00000000 00010000 0001 01 666 @aactl-displayd-v1\n"
+	accepted := "000: 00000003 00000000 00000000 0001 03 777 @aactl-displayd-v1\n"
+	pending := "000: 00000002 00000000 00000000 0001 02 0 @aactl-displayd-v1\n"
+	closing := "000: 00000002 00000000 00000000 0001 04 0 @aactl-displayd-v1\n"
+	boundOnly := "000: 00000002 00000000 00000000 0001 01 888 @aactl-displayd-v1\n"
 	for _, tt := range []struct{ name, ps, sockets, fds, code string }{
 		{"owned", "shell 42 aactl-displayd", socket, "lrwx------ 1 shell shell 64 7 -> socket:[666]", ""},
 		{"absent", "USER PID NAME", "", "", ""},
@@ -21,6 +25,13 @@ func TestDisplaydIdentityRequiresShellAndSocketInode(t *testing.T) {
 		{"root is not shell", "root 42 aactl-displayd", socket, "", apperr.CodeDisplaydIdentity},
 		{"wrong inode", "shell 42 aactl-displayd", socket, "7 -> socket:[6660]", apperr.CodeDisplaydIdentity},
 		{"duplicate helper", "shell 42 aactl-displayd\nshell 43 aactl-displayd", socket, "", apperr.CodeDisplaydIdentity},
+		// 推流或并发调用时，helper 的已有连接也以监听名出现在表中，不能误判为抢占。
+		{"owned with accepted stream", "shell 42 aactl-displayd", accepted + socket, "7 -> socket:[666]", ""},
+		{"owned with pending connection", "shell 42 aactl-displayd", socket + pending, "7 -> socket:[666]", ""},
+		{"owned with closing connection", "shell 42 aactl-displayd", socket + closing, "7 -> socket:[666]", ""},
+		{"accepted without listener", "shell 42 aactl-displayd", accepted, "", ""},
+		{"second bound socket", "shell 42 aactl-displayd", socket + boundOnly, "7 -> socket:[666]", apperr.CodeDisplaydIdentity},
+		{"second listener", "shell 42 aactl-displayd", socket + strings.Replace(socket, "666", "999", 1), "7 -> socket:[666]", apperr.CodeDisplaydIdentity},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := &fakeADB{results: []process.Result{{Stdout: []byte(twoOnlineDevices)}, {Stdout: []byte("35")}, {Stdout: []byte(tt.ps)}, {Stdout: []byte(tt.sockets)}, {Stdout: []byte(tt.fds)}}, errors: make([]error, 5)}
@@ -29,7 +40,7 @@ func TestDisplaydIdentityRequiresShellAndSocketInode(t *testing.T) {
 				assertAppErrorCode(t, err, tt.code)
 			} else if err != nil {
 				t.Fatal(err)
-			} else if tt.name == "owned" && (!state.Bound || state.PID != 42) {
+			} else if strings.HasPrefix(tt.name, "owned") && (!state.Bound || state.PID != 42) {
 				t.Fatal(state)
 			}
 			for _, args := range f.calls {

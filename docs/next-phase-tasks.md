@@ -1375,8 +1375,8 @@ N60.1、N60.2已完成，其余子项只登记、未实施；实施前各建独�
 | N60.4 真机/OEM与硬件键盘矩阵 | 依赖N60.3；固定型号/ROM/API/ABI、调试方式、fixture SHA、键盘型号/连接方式，逐步测主屏/虚拟屏焦点、IME、物理按键去向、锁定和任务迁移；显示id与实际屏交叉核对 | 独立设备验收脚本/报告；每台显式serial及用户授权，物理键盘步骤由用户参与，记录前后两屏原始证据；不把ADB键注入冒充硬件输入 | test(device): record display and hardware keyboard compatibility |
 | N60.5 无显示编号层级的语义与缺文件错误 | 主屏0已交付；旧默认仍读活动窗口、缺文件仍可能误报无效XML。先决定兼容命名/提示，再测试双屏交替焦点；为旧exec-out缺文件精确识别本次UUID诊断，保持坏XML拒绝 | internal/adb、service/cli/mcpserver必要映射及独立规格；原argv兼容测试、显示0/活动窗口双证据、stdout退出0与stderr退出1、相似诊断反例，不能静默改成主屏 | fix(observe): clarify legacy hierarchy ownership and missing output |
 | N60.6 虚拟摄像头：实现与分层验收 | [独立规格](../.trae/specs/virtual-camera/spec.md)：静态PNG/JPEG、MCP仅camera:back、可选保留关联已实现。b6416历史读回/切图/33分钟与模拟器四项（MCP 2/3及失败保留）不变。b6956曾在旧拆除顺序下死锁；负责人重启后，集成方2026-11-19以70f8ae3构建复验：close、带开关stop、默认stop三种出流拆除路径各1次未卡死，关联10及虚拟CAMERA授权跨手机/helper重启保留，无权限框且读回；最终默认stop移除关联10 | BUSY可重试、退出4，待释放原编号占容量；stop/启动回滚不删仍在用资源。BUSY实际触发与人工释放后同编号恢复、两屏同时shutdown、创建失败残留仍待验，本次均在6秒内释放。禁止出流kill helper/自动force-stop/重建/授权；单次成功不证明全部时序安全，原高分辨率/steal/IME/息屏/第三方/多轮统计等仍未验 | 本轮仅docs(camera)记录集成方仓库外证据，不操作设备、不push、不改代码；[b6956复验](../.trae/specs/virtual-camera/progress.md#b6956-recheck-20261119)与旧MCP失败记录保留 |
-| N60.7 虚拟屏ui.scroll | 依赖N60.1；先RED验证现拒绝displayId，再从已验归属目标屏读取尺寸，以原方向/幅度上限合成滚动；接CLI/MCP同名目标，保留白名单标准 | internal/adb/service/cli/mcpserver及新emulator滚动脚本；不同尺寸双屏精确滚动位置、无效目标不回退、显示0独立、未指定目标兼容、连续冷启动 | feat(display): scroll using the target display dimensions |
-| N60.8 等待/断言/滚动直到、视觉与Bridge多显示 | 依赖N60.5/7；逐工具先定义窗口/选择器/帧与动作归属，绑定display及observation，判据从同屏求值；未接入者继续明确拒绝，不能删除目标重试 | 各新规格明确internal/adb/service/mcpserver、视觉与Bridge协议/Android端所有权；共享协议单一集成者。证据须跨屏同名节点歧义、漂移/失效/无回退及真实stdio；不放宽既有三道门 | feat(display): bind predicates and observations to a display；Bridge/视觉另分提交 |
+| N60.7 虚拟屏ui.scroll：已交付，API35 模拟器已验 | 见[虚拟屏操作规格](../.trae/specs/virtual-display-operations/spec.md)；连同 drag、multi-tap、path-gesture、deeplink 的 --display。API33/34 与真机未验。原要求：依赖N60.1；先RED验证现拒绝displayId，再从已验归属目标屏读取尺寸，以原方向/幅度上限合成滚动；接CLI/MCP同名目标，保留白名单标准 | internal/adb/service/cli/mcpserver及新emulator滚动脚本；不同尺寸双屏精确滚动位置、无效目标不回退、显示0独立、未指定目标兼容、连续冷启动 | feat(display): scroll using the target display dimensions |
+| N60.8 等待/断言/滚动直到、视觉与Bridge多显示：部分交付 | 等待/断言/滚动直到、视觉候选与原子视觉动作已交付并在 API35 模拟器验证，见[虚拟屏操作规格](../.trae/specs/virtual-display-operations/spec.md)；Bridge 选择器动作、录制回放与 App 内 AI 的多显示仍未做。原要求：依赖N60.5/7；逐工具先定义窗口/选择器/帧与动作归属，绑定display及observation，判据从同屏求值；未接入者继续明确拒绝，不能删除目标重试 | 各新规格明确internal/adb/service/mcpserver、视觉与Bridge协议/Android端所有权；共享协议单一集成者。证据须跨屏同名节点歧义、漂移/失效/无回退及真实stdio；不放宽既有三道门 | feat(display): bind predicates and observations to a display；Bridge/视觉另分提交 |
 | N60.9 fixture API35 edge-to-edge布局 | 独立夹具修复，不改生产App/Bridge；确认主屏320×640输入框[12,31][308,79]被标题栏至y80遮挡，按WindowInsets处理布局并验证所有目标可见可点 | android/device-fixture与新scripts/emulator/fixture-layout/；固定API/分辨率/密度，原始bounds/截图、输入focused与精确文本、对既有手势/滚动回归；修复前后的失败测试 | fix(fixture): keep editable controls below system bars |
 | N60.10 isolated无IME与中文输入 | 依赖N60.8相关归属设计，先落安全/能力决策；当前只受限ASCII，Bridge Unicode工具不接受displayId。评估显示绑定的语义输入或IME策略，不伪称键盘显示、不借剪贴板绕过 | 独立规格决定API/授权与internal/service/mcpserver、Android语义路由范围后才实现；中文/组合文本精确落点、主屏不变、无IME/失败拒绝、API33/34与OEM矩阵 | docs(spec): decide isolated display text input；批准后再feat实现 |
 
@@ -1391,7 +1391,7 @@ N60.1、N60.2已完成，其余子项只登记、未实施；实施前各建独�
 | 强制断流下availability验证 | 正常关闭/重开两轮available且读回正确已验；restricted强制断流是否误报未验，两处授权在时无法复现；先定义隔离环境、失败来源与状态语义，再另立设备验收规格 | B依赖授权与隔离方案；android/displayd、fixture与验收文档未来独立所有权，协议状态单一owner；本轮仅登记 | 同时记录系统断流证据、流错误与availability/原因，不能以正常关闭代替强制断流；test(camera)；不撤真实设备权限、不截断dump、不自动重建，失败精确清理 |
 | 冷启动稳定等待规则与MCP flaky统计 | MCP现2/3通过、1次startHelper DEADLINE_EXCEEDED；约34秒开跑失败与等待45秒通过仅3个样本，归因未证实。先定义可观察稳定条件/等待预算，再逐项冷启动跑多轮并保留所有失败 | B，另立scripts/emulator验收规格及固定环境/统计范围，文档/结果单一owner；每份脚本结束会关闭模拟器，连续运行逐项重启 | 固定指纹/制品摘要、各轮等待时间/调用计数/失败率/清理；test(emulator)独立提交；不放宽判据、不隐藏超时，失败留证并清理归零 |
 | 摄像头屏焦点/IME/息屏与OEM矩阵 | 依赖人工测试客户端；两策略逐步验证顶层焦点、IME客户端、主屏输入、息屏层级/帧/定向输入，不沿用普通屏结论 | B依赖A；scripts/设备验收及独立规格；用户负责主屏动作，集成者维护证据 | 每个ROM/指纹的逐步前后状态与精确落点；test(device)独立提交；不支持组合拒绝或文档标注，停止helper恢复基线 |
-| 图片MCP与视频输入 | 图片先定义主机路径准入、大小/来源授权和清理契约；视频先定义时长/字节/解码/帧率预算与流生命周期，两者各立规格 | C，依赖各自安全决策；internal/mcpserver与internal/vdisplay或android/displayd分别独占目录波次，协议由单一集成任务修改 | 不扩张现有三道风险门，恶意路径/解码/取消/关闭测试与设备读回；feat(mcp)/feat(camera)分开提交；撤销入口并精确清理资源，不改变用户权限 |
+| 图片MCP与视频输入（视频输入 CLI 已交付，真机读回待验） | 视频见[独立规格](../.trae/specs/virtual-camera-video/spec.md)；图片与视频的 MCP 入口仍未做。原要求：图片先定义主机路径准入、大小/来源授权和清理契约；视频先定义时长/字节/解码/帧率预算与流生命周期，两者各立规格 | C，依赖各自安全决策；internal/mcpserver与internal/vdisplay或android/displayd分别独占目录波次，协议由单一集成任务修改 | 不扩张现有三道风险门，恶意路径/解码/取消/关闭测试与设备读回；feat(mcp)/feat(camera)分开提交；撤销入口并精确清理资源，不改变用户权限 |
 | 最近任务残留处理决策 | close后Activity销毁但Task仍留最近任务是实测事实；负责人决定是否需要处理，先定义任务归属/数据保留/撤销，再立独立规格 | C决策，docs与新规格单一owner；未决不增加am task remove或最近任务清理 | 负责人明确决策后才实现/验收；docs(camera)独立提交；当前保持系统行为，不自动删除Task |
 
 #### N60.2 后续项（登记，均未实施）
@@ -1593,7 +1593,9 @@ T6 视觉动作类型扩展、T7 OCR、T8 多元素批量操作。
 
 N1–N10 十项维持不做：任意 shell、Instrumentation 进程内能力、`UiWatcher`
 自动关弹窗、安装卸载、模型触发回放、原始触摸注入、Bridge 传截图、
-Root/Shizuku/Device Owner、CLI 编辑录制脚本、MCP 做配对与授权。
+Root/Device Owner、CLI 编辑录制脚本、MCP 做配对与授权。
+Shizuku 原在此列；2026-12-25 决定只放开“用户在手机上启动、查询、停止 displayd”，
+见[规格](../.trae/specs/shizuku-helper-host/spec.md)，作为动作或观察后端仍不做。
 理由见 README 与 `artifacts/uiautomator-gap/` 第 5.3 节，均为 MVP 边界。
 
 ### 待设备验证（缺证据，不是缺口）

@@ -18,7 +18,7 @@ Accessibility 执行、App Bridge、AI 会话和语义录制回放。以下状�
 | 方案 | 当前状态 |
 | --- | --- |
 | TypeScript/Node CLI | 未实现；当前 CLI 为 Go |
-| Shizuku 后端 | 未实现 |
+| Shizuku 后端 | 仅实现手机端启动、查询、停止 displayd，见[规格](../.trae/specs/shizuku-helper-host/spec.md)；动作与观察后端未实现 |
 | Device Owner/DPC 后端 | 未实现 |
 | UI Automator/设备农场 Provider | 本地固定 AVD、debug 控制面、native/WebView fixture 已交付（N31-N34/N42/N43）；N52 完整本地矩阵未验收，N53 农场 Provider 未实现 |
 | MediaProjection + OCR/模板视觉层 | MediaProjection 与 OCR 未实现；已有 Accessibility/ADB 截图、App 授权视觉观察与执行、桌面只读模板候选及 attested 视觉动作端口（N44/N45/N47），不能统称视觉层未实现 |
@@ -128,6 +128,9 @@ CLI JSON 信封、稳定错误码、确认规则和脚本动作保持不变；�
 - [项目协议兼容规则](../protocol/README.md)
 
 ## 2. Shizuku 高级用户后端
+
+> 现状：App 的“虚拟屏服务”页已能经 Shizuku 启动、查询和停止 displayd，只有三个无参数方法，
+> 不接受 root 身份，也不对 Agent、Bridge 或 MCP 开放。下文的动作与观察后端仍是备选方案。
 
 ### 适用场景
 

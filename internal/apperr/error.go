@@ -48,6 +48,7 @@ const (
 	CodeVirtualCameraUnavailable = "VIRTUAL_CAMERA_UNAVAILABLE"
 	CodeVirtualCameraBusy        = "VIRTUAL_CAMERA_BUSY"
 	CodeCameraImageInvalid       = "CAMERA_IMAGE_INVALID"
+	CodeCameraVideoInvalid       = "CAMERA_VIDEO_INVALID"
 	// CodeObservationStale 表示动作绑定的界面代号与执行前重新读取的不一致。
 	CodeObservationStale = "OBSERVATION_STALE"
 )
@@ -120,7 +121,7 @@ func ExitCode(err error) int {
 		return ExitInternal
 	}
 	switch appError.Code {
-	case CodeInvalidArgument, CodeMessageTooLarge, CodeRequestReplayed, CodeCameraImageInvalid:
+	case CodeInvalidArgument, CodeMessageTooLarge, CodeRequestReplayed, CodeCameraImageInvalid, CodeCameraVideoInvalid:
 		return ExitArgument
 	case CodeADBUnauthorized, CodeAuthRequired, CodeAuthInvalid, CodeAuthExpired, CodePermissionDenied:
 		return ExitAuth

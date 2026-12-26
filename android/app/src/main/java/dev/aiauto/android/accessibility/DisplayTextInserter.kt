@@ -10,6 +10,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import dev.aiauto.android.accessibility.model.AccessibilityErrorCode
 import dev.aiauto.android.accessibility.model.AccessibilityResult
+import dev.aiauto.android.accessibility.snapshot.dropNodeCache
 import dev.aiauto.android.accessibility.snapshot.recycleSafely
 import dev.aiauto.android.accessibility.snapshot.windowsOnDisplay
 
@@ -35,6 +36,8 @@ internal class DisplayTextInserter(private val service: AccessibilityService) {
         text: String,
         allowedPackages: Set<String>,
     ): AccessibilityResult<TextInsertion> {
+        // 插入是整框写回：读到旧文字会丢掉用户或应用刚写入的内容，所以先丢弃框架缓存。
+        service.dropNodeCache()
         val windows = service.windowsOnDisplay(displayId)
         if (windows.isNullOrEmpty()) {
             return failure(

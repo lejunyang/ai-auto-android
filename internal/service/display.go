@@ -15,9 +15,11 @@ const ActionDeviceSleep = "device.sleep"
 // DisplayRequest 描述固定管理子命令，不允许任意 shell 或框架标志。
 type DisplayRequest struct {
 	Command, Device, Helper, Focus string
-	Camera, Image                  string
-	VirtualCamera                  bool
-	KeepCameraAssociation          bool
+	Camera, Image, Video           string
+	// PlayOnce 只用于视频：播放一遍后停在最后一帧，缺省循环。
+	PlayOnce              bool
+	VirtualCamera         bool
+	KeepCameraAssociation bool
 	// AllowWhenLocked 只由操作员 CLI 设置：创建锁屏时仍可操作的虚拟屏。MCP 从不设置它。
 	AllowWhenLocked bool
 	// VirtualAudio 只由操作员 CLI 设置：把屏建在虚拟设备上，供虚拟设备音频转发。MCP 从不设置它。
@@ -38,6 +40,7 @@ type CameraDisplayBackend interface {
 	StartWithCamera(context.Context, string, string) (vdisplay.Hello, error)
 	CreateWithCamera(context.Context, string, int, int, int, string, string) (vdisplay.Screen, error)
 	SetCameraImage(context.Context, string, int, string) (vdisplay.CameraImageResult, error)
+	SetCameraVideo(context.Context, string, int, string, bool) (vdisplay.CameraVideoResult, error)
 }
 
 // UnlockedDisplayBackend 创建锁屏挂机虚拟屏，只供操作员 CLI。
@@ -153,6 +156,12 @@ func (s *Service) ManageDisplay(ctx context.Context, r DisplayRequest) (any, err
 			return nil, apperr.New(apperr.CodeVirtualCameraNotEnabled, "Operator must rebuild and restart helper with --virtual-camera", false, nil)
 		}
 		return camera.SetCameraImage(ctx, r.Device, r.DisplayID, r.Image)
+	case "camera.set-video":
+		camera, ok := s.displays.(CameraDisplayBackend)
+		if !ok {
+			return nil, apperr.New(apperr.CodeVirtualCameraNotEnabled, "Operator must rebuild and restart helper with --virtual-camera", false, nil)
+		}
+		return camera.SetCameraVideo(ctx, r.Device, r.DisplayID, r.Video, r.PlayOnce)
 	case "audio-probe":
 		audio, ok := s.displays.(AudioDisplayBackend)
 		if !ok {
@@ -227,7 +236,8 @@ func (s *Service) targetDisplay(ctx context.Context, device string, id int) (Dir
 
 func (s *Service) actionDisplay(ctx context.Context, r ActionRequest) (adb.ActionResult, error) {
 	switch r.Action {
-	case ActionTap, ActionSwipe, ActionLongClick, ActionSetText, ActionPressKey, ActionLaunch:
+	case ActionTap, ActionSwipe, ActionLongClick, ActionSetText, ActionPressKey, ActionLaunch,
+		ActionScroll, ActionDrag, ActionMultiTap, ActionPathGesture, ActionDeeplink:
 	default:
 		return adb.ActionResult{}, invalid("This action does not support a virtual display target.")
 	}

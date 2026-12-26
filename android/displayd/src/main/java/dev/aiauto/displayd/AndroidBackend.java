@@ -140,7 +140,8 @@ final class AndroidBackend implements AutoCloseable {
                             "binaryPng", true, "credentialLockGuard", true,
                             "groupAwakeQuery", Build.VERSION.SDK_INT >= 34,
                             "focusIsolation", Build.VERSION.SDK_INT >= 34,
-                            "virtualCamera", cameraAssociation > 0, "motionInjection", true, "multiTouch", true, "h264Stream", true,
+                            "virtualCamera", cameraAssociation > 0,
+                            "cameraVideo", cameraAssociation > 0 && Build.VERSION.SDK_INT >= 35, "motionInjection", true, "multiTouch", true, "h264Stream", true,
                             "unlockedDisplay", cameraAssociation > 0 && Build.VERSION.SDK_INT >= 34,
                             // 声音转发：方法存在即 audioStream；两条路线各自的前提单独声明，是否真的可用以探针为准。
                             "audioStream", true, "virtualAudio", cameraAssociation > 0 && Build.VERSION.SDK_INT >= 33,
@@ -213,17 +214,16 @@ final class AndroidBackend implements AutoCloseable {
             case "camera.setImage" -> {
                 CameraPolicy.path(request.path());
                 try {
-                    CameraPolicy.requireAvailable(cameraAssociation > 0, Build.VERSION.SDK_INT);
-                    Policy.captureAllowed(credentialLocked());
-                    Screen screen = owned(request.displayId());
-                    if (screen.releasePending) throw CameraRelease.busy();
-                    if (screen.camera == null) throw new Protocol.Failure("VIRTUAL_CAMERA_NOT_ENABLED", "Display has no camera; create a new display with --camera back");
-                    screen.camera.setImage(request.path());
+                    cameraScreen(request.displayId()).setImage(request.path());
                     result = Protocol.fields("displayId", request.displayId(), "imageSet", true);
-                } finally {
-                    try { android.system.Os.remove(request.path()); }
-                    catch (Exception ignored) { /* 即使所有权或锁定检查失败也清理本次图片。 */ }
-                }
+                } finally { removeTransfer(request.path()); }
+            }
+            case "camera.setVideo" -> {
+                CameraPolicy.videoPath(request.path());
+                try {
+                    result = Protocol.fields("displayId", request.displayId(), "videoSet", true);
+                    result.putAll(cameraScreen(request.displayId()).setVideo(request.path(), request.loop()));
+                } finally { removeTransfer(request.path()); }
             }
             case "display.close" -> {
                 Screen screen = owned(request.displayId());
@@ -299,13 +299,13 @@ final class AndroidBackend implements AutoCloseable {
         captureAllowed(id);
         String route = AudioRules.choose(request.audioRoute(), screen.virtualAudio, Build.VERSION.SDK_INT);
         Set<Integer> uids = route.equals(AudioRules.ROUTE_PLAYBACK_CAPTURE) ? uidsOn(id) : Set.of();
-        AudioStream.Source source = openAudio(route, screen, uids);
+        AudioStream.Source source = openAudio(id, route, screen, uids);
         screen.audioStreaming = true;
         notifyAudio(id, true);
         return new Reply(Protocol.fields("displayId", id, "codec", "opus", "sampleRate", AudioRules.SAMPLE_RATE,
                 "channels", AudioRules.CHANNELS, "route", route, "packet", "aad-audio-packet/1"), null, (in, out) -> {
             try {
-                AudioStream.run(source, in, out, () -> audioStopReason(id, screen, route, uids));
+                AudioStream.run(source, in, out, () -> audioStopReason(id, screen, route, uids, source));
             } finally {
                 synchronized (AndroidBackend.this) { screen.audioStreaming = false; }
                 notifyAudio(id, false);
@@ -326,8 +326,8 @@ final class AndroidBackend implements AutoCloseable {
             for (String route : List.of(AudioRules.ROUTE_VIRTUAL_DEVICE, AudioRules.ROUTE_PLAYBACK_CAPTURE)) {
                 try {
                     AudioRules.choose(route, screen.virtualAudio, Build.VERSION.SDK_INT);
-                    Set<Integer> uids = route.equals(AudioRules.ROUTE_PLAYBACK_CAPTURE) ? uidsOn(id) : Set.of();
-                    try (AudioStream.Source source = openAudio(route, screen, uids)) {
+                    Set<Integer> uids = uidsOn(id);
+                    try (AudioStream.Source source = openAudio(id, route, screen, uids)) {
                         int[] level = AudioStream.probe(source, request.seconds());
                         routes.add(Protocol.fields("route", route, "available", true, "bytes", level[0], "peak", level[1],
                                 "apps", uids.size()));
@@ -343,11 +343,18 @@ final class AndroidBackend implements AutoCloseable {
         return Protocol.fields("displayId", id, "seconds", request.seconds(), "routes", routes);
     }
 
-    private AudioStream.Source openAudio(String route, Screen screen, Set<Integer> uids) throws Exception {
+    private AudioStream.Source openAudio(int id, String route, Screen screen, Set<Integer> uids) throws Exception {
         if (route.equals(AudioRules.ROUTE_VIRTUAL_DEVICE)) {
             Object device = screen.unlocked == null ? null : screen.unlocked.device();
             if (device == null) throw new Protocol.Failure("UNSUPPORTED_API", "virtual device is not available for this display");
-            return AudioStream.virtualDevice(device, screen.display);
+            AudioStream.Source source = AudioStream.virtualDevice(device, screen.display);
+            // 采集前已在屏上的应用由这里改道；之后的变化由每秒一次的停止检查跟进。
+            try { source.apps(AudioStream.uidsOnDisplay(cameraContext(), id)); }
+            catch (Exception error) {
+                source.close();
+                throw new Protocol.Failure("AUDIO_UNAVAILABLE", "cannot route apps on the display: " + error.getClass().getSimpleName());
+            }
+            return source;
         }
         return AudioStream.playbackCapture(cameraContext(), uids);
     }
@@ -361,16 +368,20 @@ final class AndroidBackend implements AutoCloseable {
     }
 
     // 旁路线程每秒调用；查询失败一律按锁定处理，宁可断流也不在不确定时继续发声音。
-    private String audioStopReason(int id, Screen screen, String route, Set<Integer> uids) {
+    private String audioStopReason(int id, Screen screen, String route, Set<Integer> uids, AudioStream.Source source) {
         boolean present;
         synchronized (this) { present = !closed && screens.get(id) == screen && !screen.releasePending; }
         boolean locked;
         try { locked = !unlockedIds.contains(id) && credentialLocked(); }
         catch (Exception error) { locked = true; }
         boolean changed = false;
-        if (present && !locked && route.equals(AudioRules.ROUTE_PLAYBACK_CAPTURE)) {
-            try { changed = !AudioStream.uidsOnDisplay(cameraContext(), id).equals(uids); }
-            catch (Exception error) { changed = true; }
+        if (present && !locked) {
+            try {
+                Set<Integer> current = AudioStream.uidsOnDisplay(cameraContext(), id);
+                // 播放采集按固定 uid 建立，变化时要重建；虚拟设备音频原地改道，离开该屏的应用立即撤出。
+                if (route.equals(AudioRules.ROUTE_PLAYBACK_CAPTURE)) changed = !current.equals(uids);
+                else source.apps(current);
+            } catch (Exception error) { changed = true; }
         }
         return AudioRules.stopReason(present, locked, changed);
     }
@@ -452,6 +463,21 @@ final class AndroidBackend implements AutoCloseable {
         List<Object> list = new ArrayList<>();
         for (var entry : screens.entrySet()) list.add(entry.getValue().describe(entry.getKey(), status));
         return list;
+    }
+
+    /** 换图与换视频共用的前提：能力、锁定状态、归属，以及该屏确实带摄像头且没有在释放。 */
+    private VirtualCameraBackend cameraScreen(int id) throws Protocol.Failure {
+        CameraPolicy.requireAvailable(cameraAssociation > 0, Build.VERSION.SDK_INT);
+        Policy.captureAllowed(credentialLocked());
+        Screen screen = owned(id);
+        if (screen.releasePending) throw CameraRelease.busy();
+        if (screen.camera == null) throw new Protocol.Failure("VIRTUAL_CAMERA_NOT_ENABLED", "Display has no camera; create a new display with --camera back");
+        return screen.camera;
+    }
+
+    private static void removeTransfer(String path) {
+        try { android.system.Os.remove(path); }
+        catch (Exception ignored) { /* 即使所有权或锁定检查失败也清理本次文件。 */ }
     }
 
     synchronized void keepAwake() {

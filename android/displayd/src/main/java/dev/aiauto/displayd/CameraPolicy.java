@@ -2,9 +2,11 @@ package dev.aiauto.displayd;
 
 import static dev.aiauto.displayd.FrameworkDisplayFlags.VirtualDisplayRequest.*;
 
-/** 功能用途：约束摄像头启用、图片文件预算与等比居中规则，纯逻辑不依赖设备框架。 */
+/** 功能用途：约束摄像头启用、图片与视频文件预算、等比居中规则，纯逻辑不依赖设备框架。 */
 final class CameraPolicy {
     static final int MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+    static final long MAX_VIDEO_BYTES = 64L * 1024 * 1024;
+    static final long MAX_VIDEO_US = 10 * 60 * 1_000_000L;
     // 保留普通屏的请求组策略；销毁内容是独立安全约束，绝不能按Display结果位误删。
     static int displayFlags(int requestFlags) {
         return (requestFlags | DESTROY_CONTENT_ON_REMOVAL) & ~SECURE;
@@ -15,6 +17,23 @@ final class CameraPolicy {
                 "Operator must stop and restart helper with aactl display start --device SERIAL --virtual-camera");
         if (api < 35) throw new Protocol.Failure("VIRTUAL_CAMERA_UNAVAILABLE", "Virtual camera requires API 35+");
     }
+    static final String VIDEO_PATH_PATTERN = PATH_PATTERN.substring(0, PATH_PATTERN.length() - "img".length()) + "mp4";
+    static void videoPath(String path) throws Protocol.Failure {
+        if (path == null || !path.matches(VIDEO_PATH_PATTERN)) throw invalidVideo("video path must match the tool UUID transfer path");
+    }
+    /** 尺寸上限按长短边判断，竖拍视频与横拍视频同等对待；时长未知视为不合格。 */
+    static void video(String mime, int width, int height, long durationUs) throws Protocol.Failure {
+        if (!"video/avc".equals(mime) && !"video/hevc".equals(mime)) throw invalidVideo("expected H.264 or H.265 video, got " + mime);
+        if (width < 16 || height < 16 || Math.max(width, height) > 1920 || Math.min(width, height) > 1088)
+            throw invalidVideo("video must be within 1920x1080, got " + width + "x" + height);
+        if (durationUs <= 0 || durationUs > MAX_VIDEO_US) throw invalidVideo("video must last at most 10 minutes");
+    }
+    static boolean loops(String playback) throws Protocol.Failure {
+        if ("loop".equals(playback)) return true;
+        if ("once".equals(playback)) return false;
+        throw new Protocol.Failure("INVALID_ARGUMENT", "playback must be loop or once");
+    }
+    static Protocol.Failure invalidVideo(String reason) { return new Protocol.Failure("CAMERA_VIDEO_INVALID", reason); }
     static void path(String path) throws Protocol.Failure {
         if (path == null || !path.matches(PATH_PATTERN)) throw invalid("image path must match the tool UUID transfer path");
     }

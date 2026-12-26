@@ -19,6 +19,11 @@
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
 
+# Shizuku 在 shell 进程里按类名加载用户服务并反射调用无参构造，App 自身没有直接引用构造函数。
+-keep class dev.aiauto.android.displayhost.DisplayHostUserService {
+    public <init>();
+}
+
 # kotlinx.serialization、CameraX、Compose 均随 AAR/JAR 自带 consumer 规则，无需在此重复。
 # 崩溃堆栈可用同次构建的 build/outputs/mapping/release/mapping.txt 还原，保留行号便于定位。
 -keepattributes SourceFile,LineNumberTable

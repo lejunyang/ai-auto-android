@@ -127,7 +127,7 @@ func TestCameraPathsRejectInjectionBeforeADB(t *testing.T) {
 	f := &cameraADBExecutor{}
 	c := NewClient("adb", f)
 	for _, path := range []string{"/data/local/tmp/x", "/data/local/tmp/aactl-camera-*", "/data/local/tmp/aactl-camera-../../x.img"} {
-		if c.PushCameraImage(context.Background(), "FIRST", "image.png", path) == nil || c.RemoveCameraImage(context.Background(), "FIRST", path) == nil {
+		if c.PushCameraMedia(context.Background(), "FIRST", "image.png", path) == nil || c.RemoveCameraMedia(context.Background(), "FIRST", path) == nil {
 			t.Fatal(path)
 		}
 	}
@@ -147,11 +147,11 @@ func TestCameraStartupAndTransferUseFixedArgv(t *testing.T) {
 	}
 	assertArgs(t, f.calls[1], "-s", "FIRST", "shell", "CLASSPATH="+displaydAPK+" nohup app_process / --nice-name=aactl-displayd dev.aiauto.displayd.Main --virtual-camera-association 71 10 </dev/null >"+displaydLog+" 2>&1 &")
 	remote := "/data/local/tmp/aactl-camera-12345678-1234-4234-8234-123456789abc.img"
-	if err := c.PushCameraImage(context.Background(), "FIRST", "C:/space path/image.png", remote); err != nil {
+	if err := c.PushCameraMedia(context.Background(), "FIRST", "C:/space path/image.png", remote); err != nil {
 		t.Fatal(err)
 	}
 	assertArgs(t, f.calls[3], "-s", "FIRST", "push", "C:/space path/image.png", remote)
-	if err := c.RemoveCameraImage(context.Background(), "FIRST", remote); err != nil {
+	if err := c.RemoveCameraMedia(context.Background(), "FIRST", remote); err != nil {
 		t.Fatal(err)
 	}
 	assertArgs(t, f.calls[5], "-s", "FIRST", "shell", "rm", "-f", remote)
@@ -160,7 +160,7 @@ func TestCameraStartupAndTransferUseFixedArgv(t *testing.T) {
 func TestCameraOrphanImageCleanupMatchesWholeFilename(t *testing.T) {
 	name := "aactl-camera-12345678-1234-4234-8234-123456789abc.img"
 	f := &cameraADBExecutor{files: strings.Join([]string{name, "other.img", name + ".bak", "aactl-camera-*.img"}, "\n")}
-	if err := NewClient("adb", f).CleanupCameraImages(context.Background(), "FIRST"); err != nil {
+	if err := NewClient("adb", f).CleanupCameraMedia(context.Background(), "FIRST"); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.calls) != 4 {

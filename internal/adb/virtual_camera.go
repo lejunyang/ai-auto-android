@@ -187,23 +187,25 @@ func (c *Client) StartDisplaydCamera(ctx context.Context, serial string, associa
 	return err
 }
 
-var cameraImagePath = regexp.MustCompile(`^/data/local/tmp/aactl-camera-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.img$`)
+// cameraMediaPath 只认工具自己生成的临时图片（.img）与视频（.mp4）。
+var cameraMediaPath = regexp.MustCompile(`^/data/local/tmp/aactl-camera-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(img|mp4)$`)
 
-// PushCameraImage 不复用面向模型的文件传输能力，目标只能是工具生成的随机图片路径。
-func (c *Client) PushCameraImage(ctx context.Context, serial, local, remote string) error {
-	if !cameraImagePath.MatchString(remote) {
+// PushCameraMedia 不复用面向模型的文件传输能力，目标只能是工具生成的随机图片或视频路径。
+func (c *Client) PushCameraMedia(ctx context.Context, serial, local, remote string) error {
+	if !cameraMediaPath.MatchString(remote) {
 		return apperr.New(apperr.CodeCameraImageInvalid, "Invalid camera transfer path", false, nil)
 	}
 	if err := c.requireOnlineDevice(ctx, serial); err != nil {
 		return err
 	}
-	_, err := c.run(ctx, []string{"-s", serial, "push", local, remote}, process.Options{})
+	// 视频最大 64 MiB，无线调试下可能超过默认时限。
+	_, err := c.run(ctx, []string{"-s", serial, "push", local, remote}, process.Options{Timeout: 3 * time.Minute})
 	return err
 }
 
-// RemoveCameraImage 只删除经过模式验证的单一路径；不接受通配符或目录。
-func (c *Client) RemoveCameraImage(ctx context.Context, serial, remote string) error {
-	if !cameraImagePath.MatchString(remote) {
+// RemoveCameraMedia 只删除经过模式验证的单一路径；不接受通配符或目录。
+func (c *Client) RemoveCameraMedia(ctx context.Context, serial, remote string) error {
+	if !cameraMediaPath.MatchString(remote) {
 		return fmt.Errorf("invalid camera transfer cleanup path")
 	}
 	if err := c.requireOnlineDevice(ctx, serial); err != nil {
@@ -213,8 +215,8 @@ func (c *Client) RemoveCameraImage(ctx context.Context, serial, remote string) e
 	return err
 }
 
-// CleanupCameraImages 回收崩溃遗留的精确 UUID 图片；不使用远端通配符，不删除其它临时文件。
-func (c *Client) CleanupCameraImages(ctx context.Context, serial string) error {
+// CleanupCameraMedia 回收崩溃遗留的精确 UUID 图片与视频；不使用远端通配符，不删除其它临时文件。
+func (c *Client) CleanupCameraMedia(ctx context.Context, serial string) error {
 	if err := c.requireOnlineDevice(ctx, serial); err != nil {
 		return err
 	}
@@ -227,8 +229,8 @@ func (c *Client) CleanupCameraImages(ctx context.Context, serial string) error {
 	}
 	for _, name := range strings.Split(string(r.Stdout), "\n") {
 		remote := "/data/local/tmp/" + strings.TrimSpace(name)
-		if cameraImagePath.MatchString(remote) {
-			if err = c.RemoveCameraImage(ctx, serial, remote); err != nil {
+		if cameraMediaPath.MatchString(remote) {
+			if err = c.RemoveCameraMedia(ctx, serial, remote); err != nil {
 				return err
 			}
 		}

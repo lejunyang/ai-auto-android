@@ -20,7 +20,7 @@ func (h *stopCleanupHost) CleanupCameraAssociation(context.Context, string, int)
 	h.cleaned++
 	return h.associationErr
 }
-func (h *stopCleanupHost) CleanupCameraImages(context.Context, string) error {
+func (h *stopCleanupHost) CleanupCameraMedia(context.Context, string) error {
 	h.imagesCleaned++
 	return h.imageErr
 }

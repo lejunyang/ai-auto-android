@@ -13,6 +13,7 @@ package adb
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
@@ -54,6 +55,9 @@ const (
 	maxPredicateTimeoutMS = 60000
 	// defaultStableDurationMS 与桥侧 DEFAULT_STABLE_DURATION_MS 取值一致。
 	defaultStableDurationMS = 300
+	// systemUIPackage 与 applicationWindow 用于从按显示的窗口列表里区分系统界面与应用窗口。
+	systemUIPackage   = "com.android.systemui"
+	applicationWindow = "TYPE_APPLICATION"
 	// predicatePollIntervalMS 是两次采样之间的间隔。
 	// uiautomator dump 单次实测数百毫秒，间隔取 400ms 避免采样比 dump 还快。
 	predicatePollIntervalMS = 400
@@ -126,6 +130,15 @@ type uiNode struct {
 // uiHierarchy 是 XML 根元素。
 type uiHierarchy struct {
 	Nodes []uiNode `xml:"node"`
+	// Foreground 只由按显示的窗口列表填写：该屏当前接收输入的应用包名。
+	Foreground string `xml:"-"`
+}
+
+// uiWindow 是 `uiautomator dump --windows` 中的一个窗口；同一块屏内按从上到下排列。
+type uiWindow struct {
+	Type      string      `xml:"type,attr"`
+	Focused   bool        `xml:"focused,attr"`
+	Hierarchy uiHierarchy `xml:"hierarchy"`
 }
 
 // AwaitPredicate 轮询界面直到判据成立或超时。
@@ -163,17 +176,12 @@ func (c *Client) AwaitPredicate(
 	evaluator := newPredicateEvaluator(predicate, stableDuration)
 
 	for {
-		hierarchy, err := c.Hierarchy(ctx, serial)
+		root, err := c.observePredicate(ctx, serial)
 		if err != nil {
 			// 观察失败与判据不成立是两件事，如实上报前者。
 			return PredicateResult{}, err
 		}
 		result.Polls++
-
-		root, parseErr := parseHierarchy(hierarchy.XML)
-		if parseErr != nil {
-			return PredicateResult{}, parseErr
-		}
 
 		satisfied := evaluator.evaluate(root, &result)
 
@@ -205,6 +213,20 @@ func (c *Client) AwaitPredicate(
 			}
 		}
 	}
+}
+
+// observePredicate 采样一次目标界面。指定的显示上没有窗口是有效观察（应用还没启动或已退出），
+// 按空界面求值，让「先启动应用再等待」可用；屏本身是否还在由服务层在返回前重新核对。
+func (c *Client) observePredicate(ctx context.Context, serial string) (uiHierarchy, error) {
+	hierarchy, err := c.Hierarchy(ctx, serial)
+	var failure *apperr.Error
+	if c.displayID != nil && errors.As(err, &failure) && failure.Code == apperr.CodeDisplayEmpty {
+		return uiHierarchy{}, nil
+	}
+	if err != nil {
+		return uiHierarchy{}, err
+	}
+	return parseHierarchy(hierarchy.XML)
 }
 
 // predicateEvaluator 持有判据逐轮求值所需的状态。
@@ -283,6 +305,11 @@ func (e *predicateEvaluator) evaluate(root uiHierarchy, result *PredicateResult)
 		}
 
 	case PredicateUIStable:
+		if len(root.Nodes) == 0 {
+			// 空屏没有界面可言，不能因为“一直是空的”就算稳定。
+			e.stableSince = time.Time{}
+			return false
+		}
 		current := fingerprint(root)
 		if current == e.prevFinger {
 			if e.stableSince.IsZero() {
@@ -368,10 +395,14 @@ func validatePredicate(predicate Predicate) error {
 	return nil
 }
 
-// parseHierarchy 解析 uiautomator dump 的 XML。
+// parseHierarchy 解析 uiautomator dump 的 XML；按显示读取时根元素是窗口列表。
 func parseHierarchy(document string) (uiHierarchy, error) {
-	var hierarchy uiHierarchy
-	if err := xml.Unmarshal([]byte(document), &hierarchy); err != nil {
+	var root struct {
+		XMLName xml.Name
+		uiHierarchy
+		Windows []uiWindow `xml:"display>window"`
+	}
+	if err := xml.Unmarshal([]byte(document), &root); err != nil {
 		return uiHierarchy{}, apperr.Wrap(
 			apperr.CodeActionFailed,
 			"The UI hierarchy returned by ADB could not be parsed.",
@@ -379,7 +410,36 @@ func parseHierarchy(document string) (uiHierarchy, error) {
 			err,
 		)
 	}
-	return hierarchy, nil
+	if root.XMLName.Local != "displays" {
+		return root.uiHierarchy, nil
+	}
+	return mergeWindows(root.Windows), nil
+}
+
+// mergeWindows 把一块屏的窗口按从上到下合并成一棵可匹配的树。
+//
+// 没有焦点的系统界面窗口（状态栏、导航栏）不参与：它们的时钟和图标会让 uiStable 永不成立，
+// 也会让文字选择器命中应用以外的元素；通知栏展开时系统界面窗口带焦点，仍可匹配。
+func mergeWindows(windows []uiWindow) uiHierarchy {
+	merged := uiHierarchy{}
+	application := ""
+	for _, window := range windows {
+		owner := rootPackage(window.Hierarchy)
+		if owner == systemUIPackage && !window.Focused {
+			continue
+		}
+		merged.Nodes = append(merged.Nodes, window.Hierarchy.Nodes...)
+		if window.Focused && merged.Foreground == "" {
+			merged.Foreground = owner
+		}
+		if window.Type == applicationWindow && application == "" {
+			application = owner
+		}
+	}
+	if merged.Foreground == "" {
+		merged.Foreground = application
+	}
+	return merged
 }
 
 // matchNodes 返回所有满足选择器的节点，按文档顺序。
@@ -474,8 +534,11 @@ func evaluateTextComparison(actual, operator, expected string) bool {
 	return false
 }
 
-// rootPackage 返回层级中最外层节点的包名。
+// rootPackage 返回层级中最外层节点的包名；窗口列表已判明前台应用时直接使用它。
 func rootPackage(hierarchy uiHierarchy) string {
+	if hierarchy.Foreground != "" {
+		return hierarchy.Foreground
+	}
 	for _, node := range hierarchy.Nodes {
 		if node.Package != "" {
 			return node.Package

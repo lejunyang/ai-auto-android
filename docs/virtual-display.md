@@ -1,7 +1,7 @@
 # 虚拟显示、焦点策略与主屏息屏
 
 电脑侧 CLI 和 MCP 可通过 shell 身份的 displayd 在后台虚拟屏启动、观察与操作应用。
-helper 的部署、启动与停止仍只由操作员通过 CLI 完成；App Bridge 和 App AI 没有多显示出口。
+helper 的部署、启动与停止只由操作员完成：用 CLI，或在 App 的“虚拟屏服务”页经 Shizuku；MCP、App Bridge 和 App AI 都不能触发。
 虚拟屏不绕过凭据锁，不捕获安全窗口；目标失效不会回退主屏。
 
 可选 `--camera back` 的 VirtualDevice 屏需要操作员先 `display start --virtual-camera`。
@@ -30,6 +30,18 @@ aactl display start --device SERIAL --helper android/displayd/build/outputs/apk/
 产物定位顺序为 --helper PATH、AACTL_DISPLAYD_APK、CLI 同目录的 aactl-displayd.apk。
 显式路径不存在即失败，不换用其它 APK；部署比对本地与设备 SHA-256。helper 脱离启动 shell，
 每次调用独立建立并清理 forward，连接前后核对 shell 属主、进程名与 socket inode/fd 归属。
+
+### 在手机上启动（可选，需要 Shizuku）
+
+不方便用电脑执行 `display start` 时，可在手机上启动 helper：自行安装并启动 Shizuku（shell 身份，
+无线调试或 ADB 均可），打开 App 的“我的 → 虚拟屏服务”，请求授权后点“启动虚拟屏服务”。
+建屏、查看和操作仍在电脑上用 `aactl` 完成，所以电脑仍要能用 ADB 连接手机。
+
+- 手机重启后 Shizuku 与 helper 都要重新启动，App 不做开机自启。
+- 同一发布版本的 App 与 `aactl` 内置同一份 helper，电脑端可直接使用。版本不同时 `display start` 报
+  `DISPLAYD_IDENTITY_MISMATCH`，先在任一端停止再启动即可。
+- 摄像头模式只能由电脑启动和停止；页面会提示。
+- root 身份的 Shizuku 不受支持。
 
 **helper 协议已升为 v2**，公共 CLI 信封与 App Bridge 仍为 1.0。新客户端必须获得策略和
 实际隔离字段，不会把 v1 缺字段当作已隔离，因此拒绝 v1 握手。升级顺序：
@@ -60,7 +72,8 @@ steal，并接受主屏输入被打断。两种策略息屏时均可取帧和注
 API33 没有禁止抢焦点标志：两种策略标志都为 15819，focusIsolated:false；
 hello.capabilities.focusIsolation:false，不能依赖 isolated 保护主屏输入。API34+ 分别为
 130507 / 64971，均不含 SECURE。focusIsolated 表示当前 API 启用了标志，不是 OEM 实测保证。
-API33/34、真机/OEM、硬件键盘仍未验收。
+API33/34 已在模拟器上验收：API34 的 isolated 不影响主屏，API33 点虚拟屏输入框会让输入法出现在主屏。
+真机/OEM、硬件键盘仍未验收。
 
 isolated 虚拟屏没有输入法，只能用按键注入支持的受限 ASCII 文本；中文与 IME 输入未接入。
 BACK 直接作用于应用，在根页面会退出，**不会先收键盘**。steal 下输入法会服务虚拟屏，
@@ -77,7 +90,8 @@ BACK 直接作用于应用，在根页面会退出，**不会先收键盘**。st
 | display list / status | 每屏返回 displayId、尺寸、focus、focusIsolated；status 另含凭据锁、显示组与保活诊断 |
 | display close | --display N；只能关闭 helper 拥有的正整数显示，销毁其上内容 |
 | observe screenshot / hierarchy | 可选 --display N；截图须 --output PATH |
-| action tap / swipe / long-press / text / key / launch | 在原参数外接受 --display N |
+| action tap / swipe / long-press / scroll / drag / multi-tap / path-gesture / text / key / launch / deeplink | 在原参数外接受 --display N |
+| check wait / assert / scroll-until | 可选 --display N；判据与滚动只作用于该屏 |
 | assist | `--display N` 在浏览器实时查看并人工操作该屏（helper 支持时为 H.264，否则 JPEG），见[浏览器人工操作](assist.md) |
 | action sleep / wake | 只作用于主屏，不接受 --display；MCP 不开放这两个动作 |
 
@@ -125,7 +139,7 @@ MCP 总工具数为 20。本规格增加的四个管理工具走独立风险门�
 
 android_observe 的 screenshot、hierarchy、semantic 接受可选 displayId，0 明确主屏，正整数先验归属。
 层级结果带 displayId、format、xml、sizeBytes、sha256；截图返回 PNG image content 与元数据。
-android_action_execute 的以下六类既有动作接受同名 displayId，依据是 service 的目标路由与
+android_action_execute 的以下七类既有动作接受同名 displayId，依据是 service 的目标路由与
 既有模型白名单的交集；没有扩大动作面：
 
 | action | 既有参数与路由依据 |
@@ -133,13 +147,21 @@ android_action_execute 的以下六类既有动作接受同名 displayId，依�
 | ui.tap | x、y；固定 input -d N tap |
 | ui.swipe | startX/startY/endX/endY、可选 durationMs；固定 input -d N swipe |
 | ui.longClick | x、y、可选 durationMs；同点长时 swipe，不增加长按语义能力 |
+| ui.scroll | direction、可选 amount；先读目标屏当前尺寸，再以 input -d N swipe 合成；读不到尺寸就拒绝 |
 | ui.setText | text；固定 input -d N text，仅受限 ASCII |
 | ui.pressKey | key；固定 input -d N keyevent，沿用 21 键白名单 |
 | app.launch | package、可选 activity；固定 am start --display N，沿用既有准入 |
 
-ui.scroll 目前依据主屏尺寸，不接受 displayId，包括 0。其它观察、等待/断言/滚动直到、
-视觉与 Bridge 工具均拒绝 displayId；不得通过删除参数改向主屏。Bridge 的 Unicode 文本工具
-也不能作为虚拟屏中文输入的替代。app.stop、device.sleep/wake 不因目标显示而获准。
+android_wait、android_assert、android_scroll_until 也接受 displayId，只看该屏的窗口：没有焦点的状态栏等系统窗口不参与；
+屏上没有窗口时按空界面求值（notExists 成立，exists 与 uiStable 不成立），所以可以先等待再启动应用；
+返回前会再核对一次归属，等待期间屏被关闭报 DISPLAY_NOT_FOUND，不会当成元素消失。滚动直到要求屏上有内容。
+
+android_visual_target_propose 与 android_visual_action_execute 接受正整数 displayId（不接受 0，主屏请省略）。
+虚拟屏的取证用该屏层级与 helper 截图，执行前重新取证比对，再用 input -d N 执行并检查该屏确有变化，
+route 为 adb-display-input；落点被输入法或弹层盖住时返回 CANDIDATE_INVALID，显示旋转时返回 SCREEN_INVALID。
+
+其它观察与 Bridge 工具仍拒绝 displayId；不得通过删除参数改向主屏。Bridge 的 Unicode 文本工具
+也不能作为虚拟屏中文输入的替代。拖拽、连击、折线与深链的 --display 只在 CLI。app.stop、device.sleep/wake 不因目标显示而获准。
 
 示例 tools/call 的 name 与 arguments：
 
@@ -204,7 +226,7 @@ aactl display create --device SERIAL --width 720 --height 1280 --dpi 240 --allow
   `cmd notification` 发的通知可被划掉，划掉不影响自动关闭。
 - 不能与 `--camera back` 同用。`display list` 每屏返回 `whenLocked`：`allow` 或 `pause`。
 
-这一能力还没有在任何设备上验证，见[设备验收清单](dd-remote-acceptance.md)第 6 步。
+这一能力已在 API 34 与 35 模拟器上验证，真机还没有，见[设备验收清单](dd-remote-acceptance.md)第 6 步。
 
 ### 声音屏与声音探针（操作员显式开启）
 
@@ -215,11 +237,11 @@ aactl display audio-probe --device SERIAL --display N --seconds 3 --json
 aactl assist --device SERIAL --display N --audio
 ```
 
-`--virtual-audio` 把屏建在虚拟设备上，`assist --audio` 时用虚拟设备音频只采该屏应用、手机不出声；需要 API 33+ 与
+`--virtual-audio` 把屏建在虚拟设备上，`assist --audio` 时用虚拟设备音频只采该屏应用、手机不出声；需要 API 34+ 与
 `--virtual-camera` 启动的 helper，可与 `--allow-when-locked` 同用，不能与 `--camera back` 同用；`display list` 对这种屏
 返回 `audio:"virtualDevice"`。普通屏也能转发声音，走按应用 uid 的播放采集，手机照常出声。
 `audio-probe` 对两条路线各采集 1..3 秒（默认 3），只返回是否可用、字节数和峰值，不保存声音；只接受正整数屏。
-这两个命令和 `assist --audio` 只在 CLI，MCP 没有对应入口。两条路线都还没在设备上验证，见验收清单第 8 步。
+这两个命令和 `assist --audio` 只在 CLI，MCP 没有对应入口。两条路线已在模拟器上验证，真机还没有，见验收清单第 8 步。
 
 ## 焦点实测与验收证据
 
@@ -296,8 +318,8 @@ CLI 的 AACTL_ADB_PATH 指向实际 adb.exe；Git Bash 先 export MSYS_NO_PATHCO
 `N` 使用 create 返回的编号。按显示的层级是窗口列表，`format=uiautomator-windows-xml`；
 普通层级读取的是活动窗口，虚拟屏有焦点时可能返回虚拟屏内容。凭据锁定拒绝取帧；
 组休眠后必须关闭重建，其上应用内容会销毁。已在主屏运行的应用向虚拟屏启动会整体
-移过去。API33 无法查询显示组唤醒状态，真机/OEM 与 API33/34 兼容性尚未验收。
-MCP 已提供四个虚拟屏管理工具，以及带 displayId 的截图/层级和六类既有动作；
+移过去。API33 无法查询显示组唤醒状态，真机/OEM 兼容性尚未验收。
+MCP 已提供四个虚拟屏管理工具，以及带 displayId 的截图/层级/语义观察、七类既有动作、判据与视觉工具；
 helper 启停仍只有 CLI，App Bridge 尚无多显示出口。focus 默认 isolated，保护主屏输入，
 但虚拟屏没有输入法且主屏息屏时读不到层级；steal 可息屏挂机，会打断主屏输入法。
 API33 两策略均无法隔离；0 明确主屏且不要求 helper。isolated 的 BACK 直接作用于应用，
@@ -306,7 +328,7 @@ API33 两策略均无法隔离；0 明确主屏且不要求 helper。isolated �
 
 API35+ 支持的设备可由操作员使用 `display start --virtual-camera`，再用
 `display create ... --camera back` 和 CLI `camera set-image --display N --image PATH`
-指定静态 PNG/JPEG。MCP 创建屏支持可选 `camera:"back"`，启停、图片路径与相机权限
+指定静态 PNG/JPEG，或用 `camera set-video --display N --video PATH` 指定循环播放的 MP4。MCP 创建屏支持可选 `camera:"back"`，启停、图片路径与相机权限
 仍由操作员/用户处理。NX888J/API36 的isolated/fixture/640×480读回、切图和33分钟单流已由集成方与负责人验收；需用户默认设备+虚拟设备两处CAMERA授权。其它档位、steal读回、IME/息屏及自动重连真机效果仍待验，见[虚拟摄像头](virtual-camera.md)。
 操作员可用`display stop --device SERIAL --keep-camera-association`保留关联供重启复用；
 设备将常驻shell伴生关联及既有虚拟CAMERA授权，归还前以不带开关stop移除（无helper也可）。

@@ -24,6 +24,7 @@ type desktopAttestedExecutor interface {
 }
 
 type desktopAttestedActionInput struct {
+	DisplayID       ownedDisplay               `json:"displayId"`
 	Device          string                     `json:"device"`
 	ExpectedPackage string                     `json:"expectedPackage"`
 	Target          visual.DesktopTarget       `json:"target"`
@@ -36,7 +37,7 @@ func addDesktopAttestedActionTool(
 ) {
 	server.AddTool(&mcp.Tool{
 		Name:         ToolVisualActionExecute,
-		Description:  "Atomically capture fresh visual evidence, select one target, execute one typed Accessibility action, and verify the result without returning coordinates.",
+		Description:  "Atomically capture fresh visual evidence, select one target, execute one typed Accessibility action, and verify the result without returning coordinates. The primary display acts through the App bridge; a positive displayId captures, acts on and verifies one helper-owned virtual display with display-targeted ADB input, and never falls back to primary.",
 		InputSchema:  desktopAttestedActionInputSchema(),
 		OutputSchema: desktopAttestedActionOutputSchema(),
 		Annotations:  actionAnnotations(),
@@ -58,6 +59,7 @@ func addDesktopAttestedActionTool(
 			result = executor.ProposeAndExecute(
 				ctx,
 				visual.DesktopAttestedActionRequest{
+					DisplayID:       input.DisplayID.id,
 					Device:          input.Device,
 					ExpectedPackage: input.ExpectedPackage,
 					Target:          input.Target,
@@ -112,6 +114,7 @@ func desktopAttestedActionInputSchema() map[string]any {
 		"type":"object",
 		"required":["device","expectedPackage","target","action"],
 		"properties":{
+			"displayId":` + ownedDisplayIDSchema() + `,
 			"device":{
 				"type":"string",
 				"minLength":1,

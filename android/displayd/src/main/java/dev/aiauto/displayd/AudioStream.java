@@ -18,7 +18,7 @@ import java.util.function.Supplier;
 /**
  * 功能用途：采集一块虚拟屏上应用的声音并编码为 Opus 包写给电脑，或在探针模式下只读取电平；两种系统接口都经固定的内部反射调用。
  *
- * 两条采集路线（见 AudioRules）的系统接口都没有在设备上验证过；任一步失败都抛出带原因的 Protocol.Failure，
+ * 任一步失败都抛出带原因的 Protocol.Failure，
  * 不会换用另一条路线，也不会退回整机录音。
  */
 // 本 APK 不安装，运行于 shell app_process；隐藏接口只在固定路径上反射，失败时报不可用，不改隐藏 API 策略。
@@ -27,6 +27,8 @@ final class AudioStream {
     /** 一个采集源：读 16 位双声道 48kHz PCM，关闭时释放系统对象。 */
     interface Source extends AutoCloseable {
         int read(byte[] buffer, int length) throws IOException;
+        /** 该屏应用集合的最新值；只有虚拟设备音频需要据此改道，播放采集按固定 uid 建立，不处理。 */
+        default void apps(Set<Integer> uids) throws Exception {}
         @Override void close();
     }
 
@@ -48,14 +50,28 @@ final class AudioStream {
             Method read = capture.getClass().getMethod("read", byte[].class, int.class, int.class);
             capture.getClass().getMethod("startRecording").invoke(capture);
             Object owner = audioDevice;
+            // 会话对象同时是系统回调改道列表的接收端；直接调用它的同名方法，与系统通知走完全相同的路径。
+            var ongoing = audioDevice.getClass().getDeclaredField("mOngoingSession"); ongoing.setAccessible(true);
+            Object session = ongoing.get(audioDevice);
+            Method reroute = session.getClass().getMethod("onAppsNeedingAudioRoutingChanged", int[].class);
+            AudioRouting routing = new AudioRouting(uids -> reroute.invoke(session,
+                    (Object) uids.stream().mapToInt(Integer::intValue).sorted().toArray()));
+            boolean[] closed = {false};
             return new Source() {
+                // 与 close 互斥：关闭后再改道会留下无人注销的系统声音策略。
+                @Override public void apps(Set<Integer> uids) throws Exception {
+                    synchronized (closed) { if (!closed[0]) routing.update(uids); }
+                }
                 @Override public int read(byte[] buffer, int length) throws IOException {
                     try { return (Integer) read.invoke(capture, buffer, 0, length); }
                     catch (ReflectiveOperationException error) { throw new IOException("virtual audio read failed", error); }
                 }
                 @Override public void close() {
-                    try { capture.getClass().getMethod("stop").invoke(capture); } catch (Exception ignored) { /* 已停止。 */ }
-                    try { owner.getClass().getMethod("close").invoke(owner); } catch (Exception ignored) { /* 已关闭。 */ }
+                    synchronized (closed) {
+                        closed[0] = true;
+                        try { capture.getClass().getMethod("stop").invoke(capture); } catch (Exception ignored) { /* 已停止。 */ }
+                        try { owner.getClass().getMethod("close").invoke(owner); } catch (Exception ignored) { /* 已关闭。 */ }
+                    }
                 }
             };
         } catch (Throwable error) {
@@ -126,6 +142,12 @@ final class AudioStream {
                 + ": " + error.getClass().getSimpleName() + ": " + reason.substring(0, Math.min(400, reason.length())));
     }
 
+    // 该屏没有应用被改道时读取立即返回 0；歇一个 Opus 包的时长，避免空转占满一个核。
+    private static void idle() throws IOException {
+        try { Thread.sleep(20); }
+        catch (InterruptedException interrupted) { throw new IOException("capture interrupted", interrupted); }
+    }
+
     /** 探针：读 seconds 秒，只返回读到的字节数与峰值，丢弃声音本身。 */
     static int[] probe(Source source, int seconds) throws IOException {
         byte[] buffer = new byte[3840];
@@ -134,6 +156,7 @@ final class AudioStream {
         while (android.os.SystemClock.uptimeMillis() < until) {
             int read = source.read(buffer, buffer.length);
             if (read < 0) throw new IOException("capture read returned " + read);
+            if (read == 0) { idle(); continue; }
             bytes += read;
             peak = Math.max(peak, AudioRules.peak(buffer, read));
         }
@@ -181,6 +204,7 @@ final class AudioStream {
             while (ended.get() == null) {
                 int read = source.read(pcm, pcm.length);
                 if (read < 0) { ended.compareAndSet(null, AudioRules.END_CAPTURE_FAILED); break; }
+                if (read == 0) idle();
                 int offset = 0;
                 while (offset < read) {
                     int index = codec.dequeueInputBuffer(10_000);

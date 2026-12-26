@@ -1,7 +1,8 @@
 # DD-Remote 改进项设备验收清单
 
-本清单用于在真机或模拟器上验收参考 DD-Remote 的各项改动。这些改动目前只有单元测试和 CI 构建，
-没有在任何设备上跑过；每一步通过后，在对应规格的设备验收项上打勾，并附上设备型号、Android 版本和命令输出。
+本清单用于在真机或模拟器上验收参考 DD-Remote 的各项改动。2026-12-26 已在 API 33 至 35 模拟器上跑过，
+结果在各规格的 `progress.md`；**真机还没有跑过**，另缺第 2 步的触屏浏览器双指缩放和第 8 步的扬声器旁听。
+每一步通过后，在对应规格的设备验收项上打勾，并附上设备型号、Android 版本和命令输出。
 
 ## 0. 准备
 
@@ -77,7 +78,7 @@
 ## 7. 虚拟屏语义快照（P7）
 
 需要第 4 步的 Bridge 会话（`bridge open`）和装好的夹具，夹具 `dev.aiauto.fixture` 已在 App 的允许列表里。
-本步先回答一个没人知道答案的问题：主屏息屏时，App 的无障碍服务还能不能读到 isolated 虚拟屏。
+其中一问是主屏息屏时 App 的无障碍服务能不能读到 isolated 虚拟屏：模拟器上可以，真机仍要确认。
 
 1. 新建一块默认（isolated）屏并启动夹具，执行 `./bin/aactl observe semantic --device SERIAL --display N --json`。
    通过：`format` 为 `accessibility-windows`，`displaySnapshot.windows` 里有包名 `dev.aiauto.fixture` 的窗口，
@@ -101,7 +102,7 @@
 
 ## 8. 虚拟屏声音转发（P11，先跑探针）
 
-需要 Android 13（API 33）及以上；第 1 至 3 小步建议用 Android 14 或 15 的设备。手机上准备一个会出声的应用
+需要 Android 13（API 33）及以上；虚拟设备声音（第 1 小步）要 Android 14 或以上，Android 13 只能测普通屏。手机上准备一个会出声的应用
 （例如浏览器里播一段视频，或音乐应用），下文的“出声应用”指它。整步不要在主屏上播放私人内容，探针会如实报告读到的电平。
 
 1. 停掉现有 helper，用 `./bin/aactl display start --device SERIAL --virtual-camera --json` 重新启动，

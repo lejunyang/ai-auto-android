@@ -45,11 +45,11 @@ assist 直接报错退出，不会静默忽略这个参数。MCP 没有任何声
   最后一个打开声音的查看者关掉或离开 30 秒后停止采集。
 - 采集期间手机通知栏显示“电脑正在接收虚拟屏 N 的声音”（英文），停止后改为已停止。声音只实时转发，不写文件，
   不进录制回放与失败产物。
-- 屏用 `display create --virtual-audio` 建在虚拟设备上时走虚拟设备音频：只采该屏应用，手机不出声；需要 helper 以
+- 屏用 `display create --virtual-audio` 建在虚拟设备上时走虚拟设备音频：只采该屏应用，手机不出声；需要 Android 14 或以上，helper 以
   `--virtual-camera` 启动。其它屏按该屏应用的 uid 采集，手机照常出声，该屏换了应用时自动重连。
   应用声明不允许被采集时由系统排除。
 - 浏览器用 WebCodecs 的 `AudioDecoder` 解 Opus，需要 HTTPS 或 localhost；不支持时开关置灰。声音与画面不做精确同步。
-- 两条采集路线都还没在设备上验证，先用 `aactl display audio-probe --device SERIAL --display N` 看哪条可用，
+- 两条采集路线已在模拟器上验证，真机还没有；换设备时先用 `aactl display audio-probe --device SERIAL --display N` 看哪条可用，
   见[验收清单](dd-remote-acceptance.md)第 8 步。
 
 ## 安全与使用限制

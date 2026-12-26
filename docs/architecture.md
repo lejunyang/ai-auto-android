@@ -76,8 +76,8 @@ UIAutomator XML 或坐标，不提供Accessibility选择器或语义录制脚本
 
 CLI 的 `display` 与可选 `--display` 在直接 ADB 后端上增加 shell 身份辅助进程。
 APK 只作 `app_process` 的 CLASSPATH，不安装、不申请权限。helper部署/启停只有CLI，
-MCP提供独立风险门下的四种管理，以及带displayId的两种观察/六类既有动作；App/Bridge不接多显示。
-虚拟屏需要 API33+；只有 API35 模拟器已做设备验证，API33/34 与真机/OEM 尚待验收。
+MCP提供独立风险门下的四种管理，以及带displayId的三种观察/七类既有动作/判据/视觉工具；Bridge选择器动作不接多显示。
+虚拟屏需要 API33+；API33 至 35 模拟器已做设备验证，真机/OEM 尚待验收。
 
 ```text
 CLI display / observe --display / action --display，或MCP管理/显式目标观察与动作
@@ -225,8 +225,9 @@ UIAutomator XML，不具有该视觉 observation 的脱敏与同轮稳定保证�
   可携带有界PNG及attested证据，校验包/摘要/有效期后执行并验证，finally清零图像。
 - 协议动作集合大于当前 Bridge 执行集合；能力必须以协商结果和实际错误为准。
 - 已有桌面只读视觉候选、原子视觉动作以及显式授权的App视觉执行端口；完整真实App的
-  通用自愈产品/兼容矩阵仍未验收。蓝牙、Root、Shizuku、Device Owner、OCR、设备农场
-  和内置互联网远控尚未实现。
+  通用自愈产品/兼容矩阵仍未验收。蓝牙、Root、Device Owner、OCR、设备农场
+  和内置互联网远控尚未实现。Shizuku 只用于让用户在手机上启动、查询和停止 displayd，
+  不是动作或观察后端，见[规格](../.trae/specs/shizuku-helper-host/spec.md)。
 - 仓库当前没有面向 Google Play 的裁剪变体；完整自主 AI 版本不应按 Play
   合规版本分发，见[安全与分发](security-distribution.md)。
 

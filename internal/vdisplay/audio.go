@@ -115,7 +115,7 @@ func (c *Client) CreateVirtualAudio(ctx context.Context, serial string, width, h
 		return Screen{}, err
 	}
 	if !hello.Capabilities["virtualAudio"] {
-		return Screen{}, apperr.New(apperr.CodeUnsupportedAPI, "This helper cannot create virtual-device audio displays; it needs API 33+, a newer helper and a restart with aactl display start --virtual-camera.", false, nil)
+		return Screen{}, apperr.New(apperr.CodeUnsupportedAPI, "This helper cannot create virtual-device audio displays; it needs API 34+, a newer helper and a restart with aactl display start --virtual-camera.", false, nil)
 	}
 	if allowWhenLocked && !hello.Capabilities["unlockedDisplay"] {
 		return Screen{}, apperr.New(apperr.CodeUnsupportedAPI, "This helper cannot keep displays usable while locked; it needs API 34+ and a restart with aactl display start --virtual-camera.", false, nil)

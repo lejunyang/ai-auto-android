@@ -187,6 +187,7 @@ type bridgeSetTextOutput struct {
 // predicateInput 是等待与断言共用的入参。
 // 不含任何坐标字段，理由见 predicateSchema 注释。
 type predicateInput struct {
+	DisplayID        *int   `json:"displayId,omitempty"`
 	Device           string `json:"device"`
 	Kind             string `json:"kind"`
 	Operator         string `json:"operator"`
@@ -203,6 +204,7 @@ type predicateInput struct {
 // toRequest 把 MCP 入参转换为服务层请求。
 func (input predicateInput) toRequest() service.PredicateRequest {
 	return service.PredicateRequest{
+		DisplayID:        input.DisplayID,
 		Device:           input.Device,
 		Kind:             input.Kind,
 		Operator:         input.Operator,
@@ -222,6 +224,7 @@ func (input predicateInput) toRequest() service.PredicateRequest {
 // 内嵌选择器/运算符字段与 predicateInput 一致：until 判据复用同一套语义。
 // direction 必填；amount 与 maxScrolls 可选。
 type scrollUntilInput struct {
+	DisplayID        *int    `json:"displayId,omitempty"`
 	Device           string  `json:"device"`
 	Kind             string  `json:"kind"`
 	Operator         string  `json:"operator"`
@@ -241,6 +244,7 @@ type scrollUntilInput struct {
 func (input scrollUntilInput) toRequest() service.ScrollUntilRequest {
 	return service.ScrollUntilRequest{
 		Until: service.PredicateRequest{
+			DisplayID:        input.DisplayID,
 			Device:           input.Device,
 			Kind:             input.Kind,
 			Operator:         input.Operator,
@@ -476,7 +480,7 @@ func newServer(
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        ToolActionExecute,
-		Description: "Execute one low-risk typed ADB action on an explicitly selected Android device. The server enforces a model-action allowlist and rejects destructive or high-risk actions. displayId supports tap, swipe, longClick, pressKey, ASCII setText and launch only; scroll uses primary screen dimensions and rejects displayId. Pass expectGeneration from android_observe hierarchy (h1-) or display semantic (s1-, requires the same displayId) to refuse the action with OBSERVATION_STALE if the screen changed since then.",
+		Description: "Execute one low-risk typed ADB action on an explicitly selected Android device. The server enforces a model-action allowlist and rejects destructive or high-risk actions. displayId is accepted by every allowlisted action (tap, swipe, longClick, scroll, pressKey, ASCII setText and launch); scroll uses the target display dimensions, and failures never fall back to primary. Pass expectGeneration from android_observe hierarchy (h1-) or display semantic (s1-, requires the same displayId) to refuse the action with OBSERVATION_STALE if the screen changed since then.",
 		InputSchema: actionSchema(),
 		Annotations: actionAnnotations(),
 	}, func(
@@ -564,7 +568,8 @@ func newServer(
 		Name: ToolWait,
 		Description: "Wait until an interface predicate holds on one explicitly selected Android device. " +
 			"Returns satisfied=false on timeout instead of failing, so the caller can try another path. " +
-			"Predicates match by describable attributes only; no coordinates are accepted.",
+			"Predicates match by describable attributes only; no coordinates are accepted. " +
+			displayPredicateNote,
 		InputSchema:  predicateSchema(),
 		OutputSchema: predicateOutputSchema(),
 		Annotations:  readOnlyAnnotations(),
@@ -575,7 +580,7 @@ func newServer(
 	) (*mcp.CallToolResult, service.PredicateOutcome, error) {
 		result, err := automation.Wait(ctx, input.toRequest())
 		if err != nil {
-			return nil, service.PredicateOutcome{}, err
+			return nil, service.PredicateOutcome{}, targetError(input.DisplayID, err)
 		}
 		return nil, result, nil
 	})
@@ -584,7 +589,8 @@ func newServer(
 		Name: ToolAssert,
 		Description: "Assert that an interface predicate holds on one explicitly selected Android device. " +
 			"Fails with the observed state attached when the predicate does not hold before the timeout, " +
-			"so the caller can correct course. Predicates match by describable attributes only.",
+			"so the caller can correct course. Predicates match by describable attributes only. " +
+			displayPredicateNote,
 		InputSchema:  predicateSchema(),
 		OutputSchema: predicateOutputSchema(),
 		Annotations:  readOnlyAnnotations(),
@@ -595,7 +601,7 @@ func newServer(
 	) (*mcp.CallToolResult, service.PredicateOutcome, error) {
 		result, err := automation.Assert(ctx, input.toRequest())
 		if err != nil {
-			return nil, service.PredicateOutcome{}, err
+			return nil, service.PredicateOutcome{}, targetError(input.DisplayID, err)
 		}
 		return nil, result, nil
 	})
@@ -671,7 +677,7 @@ func newServer(
 			"ui.scroll which scrolls once, this repeats until the predicate becomes true. Returns " +
 			"satisfied=false when the predicate never holds within maxScrolls, so the caller can " +
 			"try another path. The predicate is observed by polling between scrolls, not captured " +
-			"as an event.",
+			"as an event. " + displayPredicateNote,
 		InputSchema:  scrollUntilSchema(),
 		OutputSchema: predicateOutputSchema(),
 		Annotations:  actionAnnotations(),
@@ -685,7 +691,7 @@ func newServer(
 		// 的 ui.scroll 风险档一致。
 		result, err := automation.ScrollUntil(ctx, input.toRequest())
 		if err != nil {
-			return nil, service.PredicateOutcome{}, err
+			return nil, service.PredicateOutcome{}, targetError(input.DisplayID, err)
 		}
 		return nil, result, nil
 	})

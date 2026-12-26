@@ -39,9 +39,11 @@ type PredicateBackend interface {
 
 // PredicateRequest 描述一次等待或断言。
 type PredicateRequest struct {
-	Device   string `json:"device"`
-	Kind     string `json:"kind"`
-	Operator string `json:"operator"`
+	// DisplayID 非空时判据与滚动只作用于该显示；0 明确主屏，正整数须归 helper 所有。
+	DisplayID *int   `json:"displayId,omitempty"`
+	Device    string `json:"device"`
+	Kind      string `json:"kind"`
+	Operator  string `json:"operator"`
 	// 选择器字段，仅 kind 为 node/text 时使用。
 	ResourceID  string `json:"resourceId,omitempty"`
 	Text        string `json:"text,omitempty"`
@@ -56,6 +58,7 @@ type PredicateRequest struct {
 
 // PredicateOutcome 是一次等待或断言的结果。
 type PredicateOutcome struct {
+	DisplayID     *int   `json:"displayId,omitempty"`
 	Device        string `json:"device"`
 	Kind          string `json:"kind"`
 	Operator      string `json:"operator"`
@@ -67,13 +70,30 @@ type PredicateOutcome struct {
 	ActualPackage string `json:"actualPackage,omitempty"`
 }
 
-// predicateBackend 返回可用的判据后端，或说明其不可用。
-func (s *Service) predicateBackend() (PredicateBackend, error) {
-	backend, ok := s.direct.(PredicateBackend)
-	if !ok || s.direct == nil {
+// predicateBackend 返回目标显示的判据后端，或说明其不可用。
+func (s *Service) predicateBackend(ctx context.Context, request PredicateRequest) (PredicateBackend, error) {
+	direct := s.direct
+	if request.DisplayID != nil {
+		target, err := s.targetDisplay(ctx, request.Device, *request.DisplayID)
+		if err != nil {
+			return nil, err
+		}
+		direct = target
+	}
+	backend, ok := direct.(PredicateBackend)
+	if !ok || direct == nil {
 		return nil, unavailable("interface predicates")
 	}
 	return backend, nil
+}
+
+// confirmDisplay 在返回判据结果前重新核对归属：等待期间屏被关闭会表现为“没有窗口”，
+// 不核对就会把 notExists 误报为成立。
+func (s *Service) confirmDisplay(ctx context.Context, request PredicateRequest) error {
+	if request.DisplayID == nil || *request.DisplayID == 0 {
+		return nil
+	}
+	return s.displays.RequireDisplay(ctx, request.Device, *request.DisplayID)
 }
 
 // toPredicate 把请求转换为后端判据。
@@ -102,7 +122,7 @@ func (s *Service) evaluate(
 	if err := adb.ValidateSerial(request.Device); err != nil {
 		return PredicateOutcome{}, err
 	}
-	backend, err := s.predicateBackend()
+	backend, err := s.predicateBackend(ctx, request)
 	if err != nil {
 		return PredicateOutcome{}, err
 	}
@@ -110,7 +130,11 @@ func (s *Service) evaluate(
 	if err != nil {
 		return PredicateOutcome{}, err
 	}
+	if err := s.confirmDisplay(ctx, request); err != nil {
+		return PredicateOutcome{}, err
+	}
 	return PredicateOutcome{
+		DisplayID:     request.DisplayID,
 		Device:        result.Device,
 		Kind:          result.Kind,
 		Operator:      request.Operator,
@@ -154,6 +178,9 @@ func (s *Service) Assert(
 		"polls":      outcome.Polls,
 		"matchCount": outcome.MatchCount,
 	}
+	if outcome.DisplayID != nil {
+		details["displayId"] = *outcome.DisplayID
+	}
 	if outcome.ActualText != "" {
 		details["actualText"] = outcome.ActualText
 	}
@@ -196,7 +223,7 @@ func (s *Service) ScrollUntil(
 	if err := adb.ValidateSerial(request.Until.Device); err != nil {
 		return PredicateOutcome{}, err
 	}
-	backend, err := s.predicateBackend()
+	backend, err := s.predicateBackend(ctx, request.Until)
 	if err != nil {
 		return PredicateOutcome{}, err
 	}
@@ -219,7 +246,11 @@ func (s *Service) ScrollUntil(
 	if err != nil {
 		return PredicateOutcome{}, err
 	}
+	if err := s.confirmDisplay(ctx, request.Until); err != nil {
+		return PredicateOutcome{}, err
+	}
 	return PredicateOutcome{
+		DisplayID:     request.Until.DisplayID,
 		Device:        result.Device,
 		Kind:          result.Kind,
 		Operator:      request.Until.Operator,

@@ -114,4 +114,14 @@ public class ProtocolTest {
         rejects("{\"id\":1,\"method\":\"display.create\",\"width\":2049,\"height\":720,\"dpi\":240}\n",
                 "INVALID_ARGUMENT");
     }
+    @Test public void parsesCameraVideoWithExplicitPlayback() throws Exception {
+        String path = "/data/local/tmp/aactl-camera-12345678-1234-4234-8234-123456789abc.mp4";
+        String base = "{\"id\":1,\"method\":\"camera.setVideo\",\"displayId\":7,\"path\":\"" + path + "\"";
+        assertTrue(read(base + ",\"playback\":\"loop\"}\n").loop());
+        assertFalse(read(base + ",\"playback\":\"once\"}\n").loop());
+        rejects(base + "}\n", "INVALID_REQUEST");
+        rejects(base + ",\"playback\":1}\n", "INVALID_REQUEST");
+        rejects(base + ",\"playback\":\"twice\"}\n", "INVALID_ARGUMENT");
+        rejects((base + ",\"playback\":\"loop\"}\n").replace(".mp4", ".img"), "CAMERA_VIDEO_INVALID");
+    }
 }

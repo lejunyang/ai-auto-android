@@ -40,6 +40,8 @@ import dev.aiauto.android.ui.bridge.lan.LanPairingViewModel
 import dev.aiauto.android.ui.components.AppBottomNavigation
 import dev.aiauto.android.ui.components.AppTab
 import dev.aiauto.android.ui.components.clearFocusOnTapOutside
+import dev.aiauto.android.ui.displayhost.DisplayHostScreen
+import dev.aiauto.android.ui.displayhost.DisplayHostViewModel
 import dev.aiauto.android.ui.history.HistoryScreen
 import dev.aiauto.android.ui.home.AssistantScreen
 import dev.aiauto.android.ui.provider.ProviderScreen
@@ -61,6 +63,7 @@ private object Route {
     const val PROVIDER = "provider"
     const val ACCESSIBILITY = "accessibility"
     const val BRIDGE = "bridge"
+    const val DISPLAY_HOST = "display-host"
 
     /**
      * 构造会话路由。任务文本必须 Uri.encode，避免含 &/#/?/中文等字符时
@@ -237,6 +240,7 @@ fun AiAutoAndroidApp(
                     onProviderClick = { navController.navigate(Route.PROVIDER) },
                     onAccessibilityClick = { navController.navigate(Route.ACCESSIBILITY) },
                     onBridgeClick = { navController.navigate(Route.BRIDGE) },
+                    onDisplayHostClick = { navController.navigate(Route.DISPLAY_HOST) },
                     // 悬浮入口：引导至系统设置授予 SYSTEM_ALERT_WINDOW 权限。
                     onOverlayClick = {
                         val intent = android.content.Intent(
@@ -332,6 +336,14 @@ fun AiAutoAndroidApp(
                 DesktopBridgeScreen(
                     controller = bridgeController,
                     pairingViewModel = pairingViewModel,
+                    onBack = navController::popBackStack,
+                )
+            }
+
+            // 虚拟屏服务：经 Shizuku 在手机上启动 helper，离开页面即断开 Shizuku 服务。
+            composable(Route.DISPLAY_HOST) {
+                DisplayHostScreen(
+                    viewModel = viewModel(factory = DisplayHostViewModel.factory(context)),
                     onBack = navController::popBackStack,
                 )
             }

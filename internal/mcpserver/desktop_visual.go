@@ -17,6 +17,7 @@ import (
 )
 
 type desktopVisualInput struct {
+	DisplayID       ownedDisplay         `json:"displayId"`
 	Device          string               `json:"device"`
 	ExpectedPackage string               `json:"expectedPackage"`
 	Target          visual.DesktopTarget `json:"target"`
@@ -172,7 +173,7 @@ func addDesktopVisualTool(
 ) {
 	server.AddTool(&mcp.Tool{
 		Name:         ToolVisualTargetPropose,
-		Description:  "Capture one verified desktop visual observation and propose hierarchy-derived targets without executing an action.",
+		Description:  "Capture one verified desktop visual observation and propose hierarchy-derived targets without executing an action. Pass a positive displayId to observe one helper-owned virtual display; omit it for the primary display.",
 		InputSchema:  desktopVisualInputSchema(),
 		OutputSchema: visualOutputSchema(),
 		Annotations:  readOnlyAnnotations(),
@@ -190,12 +191,13 @@ func addDesktopVisualTool(
 			), nil
 		}
 		lease, err := runtime.service.Propose(ctx, visual.DesktopProposalRequest{
+			DisplayID:       input.DisplayID.id,
 			Device:          input.Device,
 			ExpectedPackage: input.ExpectedPackage,
 			Target:          input.Target,
 		})
 		if err != nil {
-			return desktopVisualToolError(err), nil
+			return desktopVisualToolError(targetError(input.DisplayID.id, err)), nil
 		}
 		defer lease.Close()
 		bundle := lease.Bundle()
@@ -337,6 +339,7 @@ func desktopVisualInputSchema() map[string]any {
 		"type":"object",
 		"required":["device","expectedPackage","target"],
 		"properties":{
+			"displayId":` + ownedDisplayIDSchema() + `,
 			"device":{
 				"type":"string",
 				"minLength":1,

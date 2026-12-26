@@ -142,7 +142,8 @@ aactl observe hierarchy --device SERIAL --display 2 --json
 0明确主屏，不要求helper；正整数必须归操作员已启动的helper所有，示例2须替换为实际ID。
 不带显示参数的旧层级读的是活动窗口，可能来自虚拟屏；不用于证明主屏身份。
 按显示层级format=uiautomator-windows-xml，只含该display窗口组。
-MCP只在screenshot/hierarchy接受同名displayId；其它观察、视觉等收到此字段明确拒绝。
+MCP的screenshot/hierarchy/semantic、等待/断言/滚动直到接受同名displayId；视觉候选只接受正整数；
+其它观察与Bridge工具收到此字段明确拒绝。
 
 focus默认isolated：API34+不打断主屏输入，但息屏无层级、虚拟屏无IME；steal可息屏层级
 但打断主屏输入法。API33 focusIsolated=false。DISPLAY_EMPTY要求先在目标屏启动应用；

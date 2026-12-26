@@ -27,6 +27,12 @@ import (
 // 捕获组：1=Physical|Override，2=宽，3=高。
 var screenSizePattern = regexp.MustCompile(`^(Physical|Override)\s+size:\s*(\d+)x(\d+)$`)
 
+// windowDisplayPattern 与 windowDisplaySizePattern 解析 `dumpsys window displays` 中每块屏的编号与当前尺寸。
+var (
+	windowDisplayPattern     = regexp.MustCompile(`^\s*Display: mDisplayId=(\d+)\b`)
+	windowDisplaySizePattern = regexp.MustCompile(`\bcur=(\d+)x(\d+)\b`)
+)
+
 const (
 	// longPressMinMS 与 longPressMaxMS 约束长按时长。
 	// 下限取 300ms 与协议层 uiLongClick 的 minimum 一致：低于系统长按阈值
@@ -111,6 +117,45 @@ func (c *Client) screenSize(ctx context.Context, serial string) (int, int, error
 	)
 }
 
+// targetSize 返回手势坐标所在的屏幕尺寸：指定了显示时读该屏，否则沿用 `wm size`。
+func (c *Client) targetSize(ctx context.Context, serial string) (int, int, error) {
+	if c.displayID == nil {
+		return c.screenSize(ctx, serial)
+	}
+	if err := c.requireOnlineDevice(ctx, serial); err != nil {
+		return 0, 0, err
+	}
+	result, err := c.run(ctx, []string{"-s", serial, "shell", "dumpsys", "window", "displays"},
+		process.Options{Timeout: 15 * time.Second, MaxOutput: 4 * 1024 * 1024})
+	if err != nil {
+		return 0, 0, err
+	}
+	// 只取目标屏自己那一段的 cur=，它是旋转后的当前尺寸；`wm size -d` 不随旋转变化。
+	target := false
+	for _, line := range strings.Split(string(result.Stdout), "\n") {
+		if match := windowDisplayPattern.FindStringSubmatch(line); match != nil {
+			target = match[1] == strconv.Itoa(*c.displayID)
+			continue
+		}
+		if !target {
+			continue
+		}
+		if match := windowDisplaySizePattern.FindStringSubmatch(line); match != nil {
+			width, widthErr := strconv.Atoi(match[1])
+			height, heightErr := strconv.Atoi(match[2])
+			if widthErr == nil && heightErr == nil && width > 0 && height > 0 {
+				return width, height, nil
+			}
+		}
+	}
+	return 0, 0, apperr.New(
+		apperr.CodeActionFailed,
+		"The size of the requested display could not be read; no gesture was sent and the primary size was not used.",
+		true,
+		map[string]any{"device": serial, "displayId": *c.displayID},
+	)
+}
+
 // LongPress 在指定坐标按住指定时长。
 //
 // 实现为起点与终点相同的 swipe：`input swipe x y x y duration` 是 ADB 表达
@@ -144,7 +189,7 @@ func (c *Client) LongPress(
 // 因此调用方文档必须写清；这里选择与 Android 手势的物理方向一致，
 // 而不是与"滚动条位置"一致，因为后者在横向列表与 RTL 布局下会产生歧义。
 //
-// 需要屏幕尺寸才能把占比换算成坐标，因此内部会先查一次设备分辨率。
+// 需要屏幕尺寸才能把占比换算成坐标，因此内部会先查一次目标屏的分辨率。
 func (c *Client) Scroll(
 	ctx context.Context,
 	serial string,
@@ -165,7 +210,7 @@ func (c *Client) Scroll(
 		)
 	}
 
-	width, height, err := c.screenSize(ctx, serial)
+	width, height, err := c.targetSize(ctx, serial)
 	if err != nil {
 		return ActionResult{}, err
 	}
