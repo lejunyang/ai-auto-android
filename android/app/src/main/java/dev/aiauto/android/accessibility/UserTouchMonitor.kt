@@ -54,6 +54,8 @@ internal data class LegacyInteractionSignal(
     val packageName: String,
     val eventTimeMs: Long,
     val sourceIdentity: AutomationNodeIdentity?,
+    // 关窗后可能仍有事件显示编号，但已经没有可匹配自动动作的节点。
+    val displayId: Int = sourceIdentity?.displayId ?: Display.DEFAULT_DISPLAY,
 )
 
 internal data class AutomationActionToken(
@@ -61,7 +63,7 @@ internal data class AutomationActionToken(
 )
 
 internal class UserTouchMonitor(
-    private val notifyUserTouch: (String) -> Boolean,
+    private val notifyUserTouch: (String, Int) -> Boolean,
     private val currentSessionId: (String) -> Long? = { null },
     private val sdkInt: Int = Build.VERSION.SDK_INT,
     private val nowMs: () -> Long = SystemClock::uptimeMillis,
@@ -185,13 +187,13 @@ internal class UserTouchMonitor(
     }
 
     fun abortAutomationAction(token: AutomationActionToken): Boolean {
-        val pendingPackage = synchronized(this) {
+        val pending = synchronized(this) {
             val expected = expectedAction?.takeIf { it.token == token } ?: return false
             expectedAction = null
-            expected.pendingSignals.firstOrNull()?.packageName
+            expected.pendingSignals.firstOrNull()
         }
-        if (pendingPackage != null) {
-            notifyUserTouch(pendingPackage)
+        if (pending != null) {
+            notifyUserTouch(pending.packageName, pending.displayId)
         }
         return true
     }
@@ -207,27 +209,27 @@ internal class UserTouchMonitor(
             return false
         }
         val source = event.source
-        val identity = try {
+        val signal = try {
             // API 33 起优先采用事件里的显示编号，关窗后仍可识别原显示。
-            val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            val eventDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 sdkInt >= Build.VERSION_CODES.TIRAMISU
             ) {
                 event.displayId.takeIf { it >= 0 }
             } else {
                 null
             }
-            source?.toAutomationNodeIdentity(display)
-        } finally {
-            source?.recycleSafely()
-        }
-        return onLegacyInteraction(
+            val displayId = eventDisplay ?: source.sourceDisplayOrDefault()
             LegacyInteractionSignal(
                 eventType = event.eventType,
                 packageName = packageName,
                 eventTimeMs = event.eventTime,
-                sourceIdentity = identity,
-            ),
-        )
+                sourceIdentity = source?.toAutomationNodeIdentity(displayId),
+                displayId = displayId,
+            )
+        } finally {
+            source?.recycleSafely()
+        }
+        return onLegacyInteraction(signal)
     }
 
     fun onLegacyInteraction(signal: LegacyInteractionSignal): Boolean {
@@ -239,6 +241,8 @@ internal class UserTouchMonitor(
                 expected == null ||
                 !expected.matches(signal, currentSessionId(signal.packageName))
             ) {
+                // 同包另一屏的操作不能抢走当前动作的触摸预算。锁内只清理刚检查过的动作。
+                if (expected?.sourceIdentity?.displayId == signal.displayId) expectedAction = null
                 false
             } else {
                 when (expected.lifecycle) {
@@ -256,18 +260,19 @@ internal class UserTouchMonitor(
         if (automationEvent) {
             return false
         }
-        val handled = notifyUserTouch(signal.packageName)
-        clearAutomationActions()
-        return handled
+        return notifyUserTouch(signal.packageName, signal.displayId)
     }
+
+    // 未知来源沿用主屏规则，不能凭包名或窗口编号判成某个虚拟屏。
+    private fun AccessibilityNodeInfo?.sourceDisplayOrDefault(): Int =
+        this?.window?.displayId?.takeIf { it >= 0 } ?: Display.DEFAULT_DISPLAY
 
     private fun AccessibilityNodeInfo.toAutomationNodeIdentity(displayId: Int?): AutomationNodeIdentity? {
         val packageName = packageName?.toString()?.takeIf(String::isNotBlank) ?: return null
         val screenBounds = Rect()
         getBoundsInScreen(screenBounds)
         return AutomationNodeIdentity(
-            // 关窗后事件源可能只剩节点和窗口编号。未知屏沿用主屏身份，不能匹配虚拟屏回执。
-            displayId = displayId ?: window?.displayId?.takeIf { it >= 0 } ?: Display.DEFAULT_DISPLAY,
+            displayId = displayId ?: sourceDisplayOrDefault(),
             packageName = packageName,
             windowId = windowId,
             uniqueId = if (
@@ -311,6 +316,7 @@ internal class UserTouchMonitor(
     ) {
         fun matches(signal: LegacyInteractionSignal, currentSessionId: Long?): Boolean =
             sessionId == currentSessionId &&
+                signal.displayId == sourceIdentity.displayId &&
                 signal.eventType in remainingEventBudgets &&
                 signal.eventTimeMs in startedAtMs..expiresAtMs &&
                 signal.sourceIdentity?.let(sourceIdentity::matches) == true

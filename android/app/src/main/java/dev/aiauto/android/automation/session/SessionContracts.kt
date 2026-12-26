@@ -7,7 +7,9 @@ package dev.aiauto.android.automation.session
 import dev.aiauto.android.provider.ProviderAction
 
 fun interface SessionObserver {
-    suspend fun observe(targetPackage: String): SessionObservation
+    suspend fun observe(request: SessionRequest): SessionObservation
+
+    suspend fun beforeAction(request: SessionRequest): SessionObservation = observe(request)
 }
 
 fun interface SessionPlanner {
@@ -17,7 +19,7 @@ fun interface SessionPlanner {
 fun interface SessionExecutor {
     suspend fun execute(
         action: ProviderAction,
-        targetPackage: String,
+        request: SessionRequest,
     ): SessionExecutionResult
 }
 

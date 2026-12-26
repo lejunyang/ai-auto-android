@@ -10,6 +10,9 @@ import java.util.concurrent.atomic.AtomicReference
 import dev.aiauto.android.provider.ProviderAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,7 +56,10 @@ class AutomationSessionEngine(
         val runtimeRegistration = AutomationSessionRuntime.register(
             targetPackage = request.targetPackage,
             screenshotsAllowed = request.screenshotsAllowed,
-            stopHandler = UserTouchStopHandler(::stopForUserTouch),
+            displayId = request.displayId,
+            stopHandler = UserTouchStopHandler {
+                if (request.displayId == 0) stopForUserTouch() else pause()
+            },
         )
 
         try {
@@ -73,8 +79,11 @@ class AutomationSessionEngine(
             }
 
             withTimeout(limits.totalTimeoutMs) {
-                runLoop(request)
+                if (request.displayId == 0) runLoop(request) else runWithDisplayGuard(request)
             }
+        } catch (error: SessionDisplayStopped) {
+            // 执行循环已经退出，无须取消调用方的协程。
+            requestStop(error.reason, error.reason, cancelJob = false)
         } catch (error: TimeoutCancellationException) {
             if (!stopRequested.get()) {
                 fail("The automation session exceeded its total time limit.")
@@ -98,6 +107,27 @@ class AutomationSessionEngine(
         }
     }
 
+    // 规划、人工确认、暂停和长等待期间也要发现目标离开，守护协程只读，随会话结束。
+    private suspend fun runWithDisplayGuard(request: SessionRequest) = coroutineScope {
+        val guard = launch {
+            while (true) {
+                delay(400)
+                if (state.value.phase in GUARDED_PHASES) {
+                    ensureTargetPackage(observer.observe(request), request)
+                }
+            }
+        }
+        try {
+            runLoop(request)
+        } finally {
+            guard.cancel()
+        }
+    }
+
+    internal fun onScreenOff(displayId: Int) {
+        if (displayId == 0) pause() else requestStop(LOCKED_MESSAGE, LOCKED_MESSAGE)
+    }
+
     fun pause() {
         if (!mutableState.value.canPause || stopRequested.get()) {
             return
@@ -113,11 +143,16 @@ class AutomationSessionEngine(
         if (!mutableState.value.canResume || stopRequested.get()) {
             return
         }
-        control.value = Control.Running
+        // 在确认页接管后仍要回到原确认请求，继续按钮不能代表同意。
         transition(
-            phase = SessionPhase.Observing,
+            phase = if (mutableState.value.displayId > 0 && mutableState.value.pendingConfirmation != null) {
+                SessionPhase.AwaitingConfirmation
+            } else {
+                SessionPhase.Observing
+            },
             message = "Session resumed by the user.",
         )
+        control.value = Control.Running
     }
 
     fun confirmPendingAction(confirmationId: Int, approved: Boolean) {
@@ -141,7 +176,7 @@ class AutomationSessionEngine(
         requestStop("Session stopped because the user touched the target app.")
     }
 
-    private fun requestStop(message: String) {
+    private fun requestStop(message: String, reason: String? = null, cancelJob: Boolean = true) {
         if (mutableState.value.phase in TERMINAL_PHASES) {
             return
         }
@@ -156,9 +191,10 @@ class AutomationSessionEngine(
             currentActionType = null,
             pendingConfirmation = null,
             observationSummary = null,
+            failureMessage = reason,
             force = true,
         )
-        sessionJob?.cancel(SessionStoppedException())
+        if (cancelJob) sessionJob?.cancel(SessionStoppedException())
     }
 
     private suspend fun runLoop(request: SessionRequest) {
@@ -175,9 +211,9 @@ class AutomationSessionEngine(
                 currentActionType = null,
             )
             val observation = timedStep("Observation") {
-                observer.observe(request.targetPackage)
+                observer.observe(request)
             }
-            ensureTargetPackage(observation, request.targetPackage)
+            ensureTargetPackage(observation, request)
 
             awaitRunning()
             transition(
@@ -194,12 +230,21 @@ class AutomationSessionEngine(
                         observation = observation,
                         previousActionSummary = previousActionSummary,
                         screenshotsAllowed = request.screenshotsAllowed,
+                        displayId = request.displayId,
                     ),
                 )
             }
             try {
                 val action = planned.action
+                if (request.displayId > 0) {
+                    awaitRunning()
+                    requireSessionCapability(action.type)
+                }
                 if (action.type == "task.finish") {
+                    if (request.displayId > 0) {
+                        ensureTargetPackage(observer.observe(request), request)
+                        awaitRunning()
+                    }
                     complete(action.finishSummary())
                     return
                 }
@@ -244,6 +289,14 @@ class AutomationSessionEngine(
                             fail("The user rejected the pending action.")
                             return
                         }
+                        if (request.displayId > 0) {
+                            awaitRunning()
+                            transition(
+                                phase = SessionPhase.Observing,
+                                message = "正在复核已确认的操作。",
+                                pendingConfirmation = null,
+                            )
+                        }
                     }
 
                     is RiskDecision.Allow -> Unit
@@ -251,14 +304,15 @@ class AutomationSessionEngine(
 
                 awaitRunning()
                 val preExecution = timedStep("Pre-execution target check") {
-                    observer.observe(request.targetPackage)
+                    observer.beforeAction(request)
                 }
-                ensureTargetPackage(preExecution, request.targetPackage)
+                ensureTargetPackage(preExecution, request)
                 planned.context?.let { context ->
                     timedStep("Action preflight") {
                         context.validateBefore(preExecution, request.targetPackage)
                     }
                 }
+                awaitRunning()
                 transition(
                     phase = SessionPhase.Executing,
                     message = "Executing one locally approved action.",
@@ -267,7 +321,7 @@ class AutomationSessionEngine(
                     pendingConfirmation = null,
                 )
                 checkNotStopped()
-                val execution = executeApprovedAction(planned, request.targetPackage)
+                val execution = executeApprovedAction(planned, request)
 
                 awaitRunning()
                 transition(
@@ -277,9 +331,9 @@ class AutomationSessionEngine(
                     currentActionType = action.type,
                 )
                 val verified = timedStep("Verification") {
-                    observer.observe(request.targetPackage)
+                    observer.observe(request)
                 }
-                ensureTargetPackage(verified, request.targetPackage)
+                ensureTargetPackage(verified, request)
                 planned.context?.let { context ->
                     timedStep("Action verification") {
                         context.verifyAfter(verified, request.targetPackage)
@@ -309,7 +363,7 @@ class AutomationSessionEngine(
 
     private suspend fun executeApprovedAction(
         planned: SessionPlannedAction,
-        targetPackage: String,
+        request: SessionRequest,
     ): SessionExecutionResult {
         checkNotStopped()
         // 原子执行门与停止路径共享，消除“已停止但动作刚开始提交”的竞态。
@@ -319,8 +373,8 @@ class AutomationSessionEngine(
         return try {
             checkNotStopped()
             timedStep("Execution") {
-                planned.context?.execute(targetPackage)
-                    ?: executor.execute(planned.action, targetPackage)
+                planned.context?.execute(request.targetPackage)
+                    ?: executor.execute(planned.action, request)
             }
         } finally {
             executionState.compareAndSet(ExecutionState.Executing, ExecutionState.Idle)
@@ -329,11 +383,12 @@ class AutomationSessionEngine(
 
     private fun ensureTargetPackage(
         observation: SessionObservation,
-        expectedPackage: String,
+        request: SessionRequest,
     ) {
-        // 启动过渡：harness 自身在前台时放行，等待 app.launch 生效。
-        // 安全边界：只放行 harness 自身，不放任任意包。
-        if (observation.activePackage != expectedPackage && observation.activePackage != HARNESS_PACKAGE) {
+        if (observation.activePackage == request.targetPackage) return
+        if (request.displayId > 0) throw targetAbsent(request.displayId)
+        // 只有主屏允许从本应用过渡到 app.launch。
+        if (observation.activePackage != HARNESS_PACKAGE) {
             throw SessionFailureException(
                 "The active package changed outside the authorized target.",
             )
@@ -396,6 +451,7 @@ class AutomationSessionEngine(
             phase = phase,
             task = request?.task ?: current.task,
             targetPackage = request?.targetPackage ?: current.targetPackage,
+            displayId = request?.displayId ?: current.displayId,
             step = step ?: current.step,
             currentActionType = currentActionType,
             pendingConfirmation = pendingConfirmation,
@@ -437,6 +493,9 @@ class AutomationSessionEngine(
     )
 
     private companion object {
+        val GUARDED_PHASES = setOf(
+            SessionPhase.Planning, SessionPhase.AwaitingConfirmation, SessionPhase.Paused, SessionPhase.Executing,
+        )
         val TERMINAL_PHASES = setOf(
             SessionPhase.Completed,
             SessionPhase.Failed,

@@ -432,6 +432,108 @@ class AutomationSessionEngineTest {
         assertEquals(SessionPhase.Planning, engine.state.value.phase)
     }
 
+    @Test
+    fun `virtual display never exempts the harness and keeps the selected screen`() = runTest {
+        val planner = QueuePlanner(mutableListOf(finishAction("done")))
+        val engine = engine(FakeObserver("dev.aiauto.android"), planner, FakeExecutor())
+        engine.start(request().copy(displayId = 4))
+        assertEquals(0, planner.calls)
+        assertEquals(SessionPhase.Stopped, engine.state.value.phase)
+        assertEquals(4, engine.state.value.displayId)
+    }
+
+    @Test
+    fun `virtual launch and global actions never reach an executor`() = runTest {
+        for (type in listOf("app.launch", "ui.back", "ui.home", "ui.recents")) {
+            val executor = FakeExecutor()
+            val engine = engine(FakeObserver(), QueuePlanner(mutableListOf(action(type))), executor)
+            engine.start(request().copy(displayId = 4))
+            assertTrue(executor.actionTypes.isEmpty())
+            assertTrue(engine.state.value.failureMessage.orEmpty().contains(
+                if (type == "app.launch") "电脑" else "全局",
+            ))
+        }
+    }
+
+    @Test
+    fun `same package intervention is display scoped including screenshot authorization`() = runTest {
+        for (display in listOf(4, 0)) {
+            val gate = CompletableDeferred<ProviderAction>()
+            val engine = engine(FakeObserver(), QueuePlanner(mutableListOf(finishAction("done")), gate), FakeExecutor())
+            val job = launch { engine.start(request().copy(displayId = display, screenshotsAllowed = true)) }
+            runCurrent()
+            try {
+                assertFalse(AutomationSessionRuntime.notifyUserTouch(TARGET_PACKAGE, 4 - display))
+                assertEquals(SessionPhase.Planning, engine.state.value.phase)
+                assertEquals(display == 0, AutomationSessionRuntime.isScreenshotAuthorized(TARGET_PACKAGE))
+                assertTrue(AutomationSessionRuntime.notifyUserTouch(TARGET_PACKAGE, display))
+                if (display == 0) {
+                    assertEquals(SessionPhase.Stopped, engine.state.value.phase)
+                } else {
+                    gate.complete(finishAction("done"))
+                    runCurrent()
+                    assertEquals(SessionPhase.Paused, engine.state.value.phase)
+                    engine.resume()
+                    runCurrent()
+                    assertEquals(SessionPhase.Completed, engine.state.value.phase)
+                }
+            } finally {
+                engine.stop()
+                job.join()
+            }
+        }
+    }
+
+    @Test
+    fun `takeover during confirmation pauses without granting or dropping consent`() = runTest {
+        val executor = FakeExecutor()
+        val engine = engine(
+            FakeObserver(),
+            QueuePlanner(mutableListOf(semanticClick("Send message"), finishAction("done"))),
+            executor,
+        )
+        val job = launch { engine.start(request().copy(displayId = 4)) }
+        try {
+            runCurrent()
+            val pending = engine.pendingConfirmationId()
+            assertTrue(AutomationSessionRuntime.notifyUserTouch(TARGET_PACKAGE, 4))
+            assertEquals(SessionPhase.Paused, engine.state.value.phase)
+            engine.confirmPendingAction(pending, true)
+            engine.resume()
+            runCurrent()
+            assertTrue(executor.actionTypes.isEmpty())
+            assertEquals(SessionPhase.AwaitingConfirmation, engine.state.value.phase)
+            engine.confirmPendingAction(pending, false)
+            runCurrent()
+            assertTrue(executor.actionTypes.isEmpty())
+            assertEquals(SessionPhase.Failed, engine.state.value.phase)
+        } finally {
+            engine.stop()
+            job.join()
+        }
+    }
+
+    @Test
+    fun `screen off pauses primary but stops secondary even during planning`() = runTest {
+        for (display in listOf(4, 0)) {
+            val executor = FakeExecutor()
+            val engine = engine(FakeObserver(), SessionPlanner { awaitCancellation() }, executor)
+            val job = launch { engine.start(request().copy(displayId = display)) }
+            runCurrent()
+            engine.onScreenOff(display)
+            runCurrent()
+            if (display > 0) {
+                assertEquals(SessionPhase.Stopped, engine.state.value.phase)
+                assertEquals(LOCKED_MESSAGE, engine.state.value.failureMessage)
+            } else {
+                assertEquals(SessionPhase.Paused, engine.state.value.phase)
+                engine.stop()
+            }
+            assertTrue(executor.actionTypes.isEmpty())
+            job.join()
+        }
+    }
+
     private fun engine(
         observer: SessionObserver,
         planner: SessionPlanner,
@@ -494,7 +596,7 @@ class AutomationSessionEngineTest {
     ) : SessionObserver {
         var calls = 0
 
-        override suspend fun observe(targetPackage: String): SessionObservation {
+        override suspend fun observe(request: SessionRequest): SessionObservation {
             calls += 1
             return SessionObservation(
                 activePackage = activePackage,
@@ -523,7 +625,7 @@ class AutomationSessionEngineTest {
 
         override suspend fun execute(
             action: ProviderAction,
-            targetPackage: String,
+            request: SessionRequest,
         ): SessionExecutionResult {
             actionTypes += action.type
             return SessionExecutionResult("executed ${action.type}")

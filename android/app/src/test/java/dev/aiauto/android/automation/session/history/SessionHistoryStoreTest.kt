@@ -52,6 +52,34 @@ class SessionHistoryStoreTest {
     }
 
     @Test
+    fun `history reads legacy and display records together and preserves screen on write`() {
+        // 旧记录不迁移，主屏仍省略编号；新旧记录混放时不能把副屏当作损坏文件跳过。
+        val legacy = UUID.randomUUID().toString()
+        val secondary = UUID.randomUUID().toString()
+        fun writeRecord(id: String, extra: String) {
+            File(tempFolder.root, "$id.json").writeText(
+                """{"id":"$id","task":"自动化任务","targetPackage":"com.example","phase":"Completed","startTimeMs":100,"endTimeMs":200$extra}""",
+            )
+        }
+        writeRecord(legacy, "")
+        writeRecord(secondary, ""","displayId":4""")
+
+        assertTrue(store.list() is HistoryListResult.Ok)
+        assertEquals(0, store.get(legacy)!!.displayId)
+        assertEquals(4, store.get(secondary)!!.displayId)
+        for (id in listOf(legacy, secondary)) {
+            val copy = store.get(id)!!.copy(id = UUID.randomUUID().toString())
+            store.save(copy)
+            val saved = File(tempFolder.root, "${copy.id}.json").readText()
+            if (id == legacy) {
+                assertFalse(saved.contains("displayId"))
+            } else {
+                assertEquals(4, store.get(copy.id)!!.displayId)
+            }
+        }
+    }
+
+    @Test
     fun `duplicate save returns Conflict and does not overwrite`() {
         val id = UUID.randomUUID().toString()
         val original = completedRecord(id = id, endTimeMs = 1000)

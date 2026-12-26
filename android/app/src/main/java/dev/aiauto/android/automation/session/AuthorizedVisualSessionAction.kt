@@ -5,11 +5,14 @@ package dev.aiauto.android.automation.session
  */
 
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.view.Surface
 import android.view.WindowInsets
 import android.view.WindowManager
 import dev.aiauto.android.accessibility.AccessibilityRuntime
 import dev.aiauto.android.accessibility.model.AccessibilityCommand
+import dev.aiauto.android.accessibility.model.AccessibilityErrorCode
+import dev.aiauto.android.accessibility.model.AccessibilityScreenshot
 import dev.aiauto.android.accessibility.model.AccessibilityResult
 import dev.aiauto.android.accessibility.model.UiNodeSnapshot
 import dev.aiauto.android.automation.recording.NormalizedBounds as RecordedBounds
@@ -36,6 +39,7 @@ import dev.aiauto.android.observe.visual.VisualObservation
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
@@ -52,23 +56,39 @@ internal fun interface AuthorizedVisualActionContextFactory {
     ): SessionActionContext
 }
 
-internal class AndroidAuthorizedVisualActionContextFactory(
-    context: Context,
-    private val currentSnapshot: (String) -> AccessibilityResult<UiNodeSnapshot> =
-        AccessibilityRuntime::snapshot,
-    private val acquireAuthorization: (String) -> ScreenshotAuthorization? =
-        AutomationSessionRuntime::acquireScreenshotAuthorization,
-    private val isAuthorizationActive: (ScreenshotAuthorization) -> Boolean =
-        AutomationSessionRuntime::isScreenshotAuthorizationActive,
-    private val screenshotCapture:
-        suspend (String) -> AccessibilityResult<
-            dev.aiauto.android.accessibility.model.AccessibilityScreenshot
-            > = AccessibilityRuntime::captureScreenshot,
-) : AuthorizedVisualActionContextFactory {
-    private val applicationContext = context.applicationContext
-    private val geometryProvider = AndroidVisualCaptureGeometryProvider(applicationContext)
-    private val screenProvider = AndroidVisualReplayScreenProvider(applicationContext)
+/** 规划、确认后复核与动作后证据使用同一目标。副屏限流时只重试截图，绝不重发动作。 */
+internal class SessionVisualSource(private val context: Context, val displayId: Int) {
+    val geometry = AndroidVisualCaptureGeometryProvider(context, displayId)
+    val screen = AndroidVisualReplayScreenProvider(context, displayId)
 
+    fun checkDisplay() = context.checkSessionDisplay(displayId)
+
+    fun snapshot(target: String): AccessibilityResult<UiNodeSnapshot> {
+        if (displayId == 0) return AccessibilityRuntime.snapshot(target)
+        checkDisplay()
+        return AccessibilityRuntime.snapshotOnDisplay(displayId)
+    }
+
+    fun authorization(target: String) = AutomationSessionRuntime.acquireScreenshotAuthorization(target, displayId)
+
+    suspend fun capture(target: String): AccessibilityResult<AccessibilityScreenshot> {
+        if (displayId == 0) return AccessibilityRuntime.captureScreenshot(target)
+        checkDisplay()
+        val result = AccessibilityRuntime.captureScreenshotOnDisplay(target, displayId)
+        if (result is AccessibilityResult.Failure && result.error.retryable &&
+            result.error.code == AccessibilityErrorCode.SCREENSHOT_FAILED
+        ) {
+            delay(400)
+            checkDisplay()
+            return AccessibilityRuntime.captureScreenshotOnDisplay(target, displayId)
+        }
+        return result
+    }
+}
+
+internal class AndroidAuthorizedVisualActionContextFactory(
+    private val display: SessionVisualSource,
+) : AuthorizedVisualActionContextFactory {
     override fun create(
         action: dev.aiauto.android.provider.ProviderAction,
         target: AuthorizedVisualTarget,
@@ -78,11 +98,12 @@ internal class AndroidAuthorizedVisualActionContextFactory(
         val observationFactory:
             suspend (UiNodeSnapshot) -> VisualSessionObservationLease = { refreshed ->
             VisualSessionObservationFactory(
-                screenshotCapture = screenshotCapture,
-                currentSnapshot = currentSnapshot,
-                acquireAuthorization = acquireAuthorization,
-                isAuthorizationActive = isAuthorizationActive,
-                captureGeometry = geometryProvider::capture,
+                displayId = display.displayId,
+                screenshotCapture = display::capture,
+                currentSnapshot = display::snapshot,
+                acquireAuthorization = display::authorization,
+                isAuthorizationActive = AutomationSessionRuntime::isScreenshotAuthorizationActive,
+                captureGeometry = display.geometry::capture,
             ).create(target.packageName, refreshed)
         }
         return AuthorizedVisualSessionActionContext(
@@ -90,9 +111,9 @@ internal class AndroidAuthorizedVisualActionContextFactory(
             target = target,
             sourceHierarchy = hierarchy,
             sourceLease = lease,
-            sourceScreen = screenProvider.current(lease.observation),
+            sourceScreen = display.screen.current(lease.observation),
             refreshObservation = observationFactory,
-            screenProvider = screenProvider::current,
+            screenProvider = display.screen::current,
             actionExecutor = ::executeVisualAction,
         )
     }
@@ -101,7 +122,12 @@ internal class AndroidAuthorizedVisualActionContextFactory(
         action: ExplicitVisualAction,
         targetPackage: String,
     ): AccessibilityResult<dev.aiauto.android.accessibility.model.ActionExecution> =
-        AccessibilityRuntime.execute(action.toAccessibilityCommand(targetPackage), targetPackage)
+        if (display.displayId == 0) {
+            AccessibilityRuntime.execute(action.toAccessibilityCommand(targetPackage), targetPackage)
+        } else {
+            display.checkDisplay()
+            AccessibilityRuntime.executeOnDisplay(action.toAccessibilityCommand(targetPackage), display.displayId)
+        }
 }
 
 /** 将 N45 显式动作收窄为生产类型化无障碍命令，供授权会话与 debug 设备验收共用。 */
@@ -162,11 +188,18 @@ internal fun providerVisualTarget(action: dev.aiauto.android.provider.ProviderAc
     }.getOrNull()
 }
 
-internal class AndroidVisualReplayScreenProvider(context: Context) {
+internal class AndroidVisualReplayScreenProvider(context: Context, private val displayId: Int = 0) {
     private val applicationContext = context.applicationContext
-    private val windowManager = applicationContext.getSystemService(WindowManager::class.java)
 
     fun current(observation: VisualObservation): VisualReplayScreen {
+        val screenContext = if (displayId == 0) applicationContext else {
+            val display = applicationContext.getSystemService(DisplayManager::class.java)
+                ?.getDisplay(displayId)?.takeIf { it.isValid } ?: throw displayClosed(displayId)
+            applicationContext.createDisplayContext(display)
+        }
+        val windowManager = screenContext.getSystemService(WindowManager::class.java)
+        @Suppress("DEPRECATION")
+        if (displayId > 0 && windowManager.defaultDisplay.displayId != displayId) throw displayClosed(displayId)
         val metrics = windowManager.maximumWindowMetrics
         val bounds = metrics.bounds
         val insets = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars())
@@ -192,7 +225,7 @@ internal class AndroidVisualReplayScreenProvider(context: Context) {
         return VisualReplayScreen(
             naturalWidth = naturalWidth,
             naturalHeight = naturalHeight,
-            densityDpi = applicationContext.resources.configuration.densityDpi,
+            densityDpi = screenContext.resources.configuration.densityDpi,
             rotation = rotation,
             windowBounds = PixelBounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
             systemBars = ReplayInsets(insets.left, insets.top, insets.right, insets.bottom),
@@ -328,6 +361,8 @@ internal class AuthorizedVisualSessionActionContext(
             ) {
                 throw SessionFailureException("The post-action evidence did not change safely.")
             }
+        } catch (error: SessionDisplayStopped) {
+            throw error
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {

@@ -38,9 +38,9 @@ internal class SessionStopVerificationHarness(
     private val executorCalls = AtomicInteger()
     private val automationClickVerified = AtomicBoolean()
     private val engine = AutomationSessionEngine(
-        observer = SessionObserver {
+        observer = SessionObserver { request ->
             SessionObservation(
-                activePackage = targetPackage,
+                activePackage = request.targetPackage,
                 uiSummary = "Debug-only session stop verification surface",
             )
         },

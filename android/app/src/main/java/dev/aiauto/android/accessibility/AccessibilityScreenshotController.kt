@@ -46,6 +46,7 @@ internal fun interface HardwareBufferScreenshotEncoder {
 internal class AndroidScreenshotPlatform(
     private val service: AccessibilityService,
     private val callbackExecutor: Executor,
+    private val displayId: Int = Display.DEFAULT_DISPLAY,
     private val imagePolicy: ScreenshotImagePolicy = ScreenshotImagePolicy(),
     private val encoder: HardwareBufferScreenshotEncoder =
         HardwareBufferScreenshotEncoder(ScreenshotImageProcessor::encode),
@@ -55,7 +56,7 @@ internal class AndroidScreenshotPlatform(
         callback: (PlatformScreenshotResult) -> Unit,
     ) {
         service.takeScreenshot(
-            Display.DEFAULT_DISPLAY,
+            displayId,
             callbackExecutor,
             object : AccessibilityService.TakeScreenshotCallback {
                 override fun onSuccess(result: AccessibilityService.ScreenshotResult) {

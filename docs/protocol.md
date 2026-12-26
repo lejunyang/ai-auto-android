@@ -242,20 +242,29 @@ App 仍用 `succeeded:false` 表示回放失败。显式定屏的 CLI 将失败�
 并根据 `device`、`unauthorized`、`offline` 等状态设置 `available`、`permission`
 和 `reason`。
 
+### App 内会话的显示目标
+
+首页所选编号只在手机内随会话请求、运行状态与历史传递，旧历史缺省为主屏。
+无需新的 Bridge 方法或能力协商，MCP 白名单与 P6 `IDisplayHost` 均不变。
+主屏沿用原模型请求。副屏只向模型说明应用已打开、本轮可用动作与全局操作限制，
+不传编号或设备标识。虚拟屏 `app.launch` 和全局操作在本地拒绝，能力不足沿用
+`CAPABILITY_UNAVAILABLE`。电脑负责建屏、核对归属、启动应用与关屏，App 无法验证归属。
+详见[手机端操作说明](virtual-display.md#在手机上让-ai-操作副屏)。
+
 ## 动作
 
 Schema v1 当前oneOf声明46种动作类型（以action.schema.json为准），但不同入口只实现其子集。下表列出常用动作的入口分布，未列出的动作类型以各入口的实际实现为准：
 
 | 动作 | 直接CLI / MCP | Bridge action.execute | App AI / 回放边界 |
 | --- | --- | --- | --- |
-| app.launch | 两者均可 | 否 | AI可启动授权包，录制不自动生成 |
+| app.launch | 两者均可 | 否 | AI 仅主屏可启动授权包，录制不自动生成 |
 | app.stop | CLI可；MCP拒绝 | 否 | AI风险策略阻断 |
 | ui.click | 直连无选择器；MCP用android_bridge_action | 是 | 语义执行 |
 | ui.longClick | 两者可按坐标；MCP语义长按另走Bridge工具 | 是，按选择器 | AI/回放可按对应受控路径执行 |
 | ui.tap / ui.swipe | 两者可按坐标 | 显式 displayId 按 v1 整像素解析。省略时沿用原解析器，普通像素请求会因缺少 visualTarget 被拒 | AI视觉路径要求有效授权 |
 | ui.setText | 两者受限ASCII；Unicode用Bridge专用工具 | 非敏感字面量 | 回放可临时解析secretRef |
 | ui.scroll | 两者可指定显示 | 是 | 可用，不代表scrollUntil事件回放已全部接线 |
-| ui.back / home / recents | 直连白名单key；MCP同样 | 是 | AI的home/recents被策略阻断 |
+| ui.back / home / recents | 直连白名单key；MCP同样 | 主屏 | AI 主屏阻断 home/recents，副屏拒绝全部全局动作 |
 | ui.wait / ui.assert | CLI check wait/assert、MCP专用工具 | 否 | AI/回放条件路径，须按各自判据子集使用 |
 | ui.scrollUntil | CLI check scroll-until、MCP android_scroll_until | 否 | 不能据公共Schema推定AI/回放支持 |
 | ime.show | CLI bridge ime-show、MCP android_ime_show；无ADB打开键盘键 | 是，仅聚焦 | parser/通用executor能映射；AI风险白名单不含，故不作为AI已开放能力 |

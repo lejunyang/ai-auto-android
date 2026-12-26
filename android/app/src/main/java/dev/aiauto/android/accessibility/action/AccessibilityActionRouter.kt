@@ -126,7 +126,7 @@ class AccessibilityActionRouter(
             is AccessibilityCommand.Click -> command.target.packageName
             is AccessibilityCommand.LongClick -> command.target.packageName
             is AccessibilityCommand.SetText -> command.target.packageName
-            is AccessibilityCommand.Scroll -> command.target?.packageName
+            is AccessibilityCommand.Scroll -> command.expectedPackage ?: command.target?.packageName
             is AccessibilityCommand.Tap -> command.expectedPackage
             is AccessibilityCommand.Swipe -> command.expectedPackage
             is AccessibilityCommand.Navigate -> null
@@ -348,7 +348,7 @@ class AccessibilityActionRouter(
     private fun executeScroll(
         command: AccessibilityCommand.Scroll,
         requireScrollEvent: Boolean = true,
-        expectedPackage: String? = command.target?.packageName,
+        expectedPackage: String? = command.expectedPackage ?: command.target?.packageName,
     ): AccessibilityResult<ActionExecution> {
         if (!command.amount.isFinite() || command.amount <= 0.0 || command.amount > 1.0) {
             return invalidAction("Scroll amount must be greater than 0 and at most 1")

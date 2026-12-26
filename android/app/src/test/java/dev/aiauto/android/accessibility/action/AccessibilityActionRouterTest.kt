@@ -35,6 +35,18 @@ import org.junit.Test
 
 class AccessibilityActionRouterTest {
     @Test
+    fun `screen scroll rechecks the session package at validation and dispatch`() {
+        val backend = FakeActionBackend(displayId = 4)
+        val scroll = AccessibilityCommand.Scroll(ScrollDirection.DOWN, expectedPackage = "com.other")
+        assertTrue(router(backend).execute(scroll) is AccessibilityResult.Failure)
+        assertTrue(backend.dispatchedGestures.isEmpty())
+        val expected = selectorTarget().packageName
+        router(backend).execute(scroll.copy(expectedPackage = expected))
+        assertEquals(1, backend.dispatchedGestures.size)
+        assertEquals(expected, backend.lastExpectedPackage)
+    }
+
+    @Test
     fun `display gesture carries matched package and never retries a rejected tap`() {
         val backend = FakeActionBackend(displayId = 5)
         val target = selectorTarget().copy(normalizedScreenPoint = NormalizedPoint(0.1, 0.2))

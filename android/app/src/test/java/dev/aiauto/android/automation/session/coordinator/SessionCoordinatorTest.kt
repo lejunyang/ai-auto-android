@@ -74,6 +74,22 @@ class SessionCoordinatorTest {
         coEvery { engine.start(any()) } coAnswers { awaitCancellation() }
     }
 
+    @Test
+    fun `fast virtual terminal state retains the display and reason before collector catches up`() = runTest {
+        val id = "857dc8e0-a898-4921-b173-11e1f8230fd2"
+        val coordinator = createCoordinator(idProvider = { id })
+        coEvery { engine.start(any()) } coAnswers {
+            engineState.value = AutomationSessionState(
+                phase = SessionPhase.Stopped, displayId = 4, step = 2, failureMessage = "显示 4 已关闭",
+            )
+        }
+        coordinator.start(SessionRequest("测试", "com.example", displayId = 4))
+        runCurrent()
+        assertEquals(engineState.value, coordinator.sessionState.value)
+        assertEquals(4, historyStore.get(id)?.displayId)
+        assertEquals(null, historyStore.get(id)?.failureMessage)
+    }
+
     private fun TestScope.createCoordinator(
         engineFactory: () -> AutomationSessionEngine = { engine },
         clock: () -> Long = { 1000L },

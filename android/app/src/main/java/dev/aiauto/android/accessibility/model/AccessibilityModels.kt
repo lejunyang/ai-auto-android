@@ -251,6 +251,8 @@ sealed interface AccessibilityCommand {
         val direction: ScrollDirection,
         val target: NodeTarget? = null,
         val amount: Double = 0.8,
+        // 会话对整屏滚动也要约束包名。此字段仅供本地执行，不从协议读取。
+        val expectedPackage: String? = null,
     ) : AccessibilityCommand
 
     data class Tap(

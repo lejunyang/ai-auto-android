@@ -39,7 +39,10 @@ data class SessionRequest(
     val task: String,
     val targetPackage: String,
     val screenshotsAllowed: Boolean = false,
-)
+    val displayId: Int = 0,
+) {
+    init { require(displayId >= 0) }
+}
 
 data class SessionObservation(
     val activePackage: String,
@@ -53,6 +56,7 @@ data class SessionPlanRequest(
     val observation: SessionObservation,
     val previousActionSummary: String?,
     val screenshotsAllowed: Boolean = false,
+    val displayId: Int = 0,
 )
 
 /** 单步计划只在当前会话内持有可选执行上下文，不进入 Provider 或持久化模型。 */
@@ -103,12 +107,13 @@ data class AutomationSessionState(
     val failureMessage: String? = null,
     val completionSummary: String? = null,
     val audit: List<SessionAuditEntry> = emptyList(),
+    val displayId: Int = 0,
 ) {
     val isRunning: Boolean
         get() = phase in RUNNING_PHASES
 
     val canPause: Boolean
-        get() = phase in setOf(
+        get() = (displayId > 0 && phase == SessionPhase.AwaitingConfirmation) || phase in setOf(
             SessionPhase.Observing,
             SessionPhase.Planning,
             SessionPhase.Executing,

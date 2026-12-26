@@ -11,12 +11,12 @@ package dev.aiauto.android.ui.session
  */
 
 import android.content.Context
+import android.hardware.display.DisplayManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 
 import dev.aiauto.android.automation.session.AutomationSessionState
-import dev.aiauto.android.automation.session.SessionRequest
 import dev.aiauto.android.automation.session.coordinator.SessionRuntime
 import dev.aiauto.android.automation.session.service.AutomationSessionService
 import kotlinx.coroutines.Job
@@ -32,16 +32,20 @@ data class SessionUiState(
     val availableTargetPackages: List<String> = emptyList(),
     val session: AutomationSessionState = AutomationSessionState(),
     val setupError: String? = null,
+    val displayId: Int = 0,
+    val displayUnavailable: Boolean = false,
 )
 
 class SessionViewModel(
     private val appContext: Context,
     private val availablePackages: List<String>,
+    displayId: Int = 0,
 ) : ViewModel() {
     private val mutableUiState = MutableStateFlow(
         SessionUiState(
             availableTargetPackages = availablePackages,
             targetPackageInput = availablePackages.firstOrNull().orEmpty(),
+            displayId = displayId,
         ),
     )
     private var stateCollectionJob: Job? = null
@@ -81,32 +85,42 @@ class SessionViewModel(
      * 启动后订阅 coordinator.sessionState 同步 UI。
      */
     fun start() {
-        if (mutableUiState.value.session.isRunning) {
+        val state = mutableUiState.value
+        if (state.session.isRunning || state.displayUnavailable) {
             return
         }
-        val task = mutableUiState.value.taskInput.trim()
-        val targetPackage = mutableUiState.value.targetPackageInput.trim()
+        val task = state.taskInput.trim()
+        val targetPackage = state.targetPackageInput.trim()
         if (task.isEmpty() || targetPackage.isEmpty()) {
-            mutableUiState.value = mutableUiState.value.copy(
+            mutableUiState.value = state.copy(
                 setupError = "Enter a task and select an authorized target package.",
             )
             return
         }
 
+        // 从首页进入表单后屏幕仍可能失效。开始和重试都复查，失效后须返回首页主动重选。
+        if (state.displayId != 0 &&
+            state.displayId !in appContext.getSystemService(DisplayManager::class.java).sessionDisplayIds()
+        ) {
+            mutableUiState.value = state.copy(displayUnavailable = true)
+            return
+        }
+
         val coordinator = SessionRuntime.getCoordinator()
         if (coordinator == null) {
-            mutableUiState.value = mutableUiState.value.copy(
+            mutableUiState.value = state.copy(
                 setupError = "Session runtime is not initialized.",
             )
             return
         }
 
-        // 传递完整 SessionRequest（含 screenshotsAllowed）给 Service，Service 再交给 coordinator。
+        // 显示与授权来自同一份表单，运行期间不跟随首页变化。
         AutomationSessionService.start(
             context = appContext,
             task = task,
             targetPackage = targetPackage,
-            screenshotsAllowed = mutableUiState.value.screenshotsAllowed,
+            screenshotsAllowed = state.screenshotsAllowed,
+            displayId = state.displayId,
         )
 
         // 订阅 coordinator.sessionState，同步 UI 状态。
@@ -158,12 +172,13 @@ class SessionViewModel(
         fun factory(
             appContext: Context,
             availablePackages: List<String>,
+            displayId: Int = 0,
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     require(modelClass.isAssignableFrom(SessionViewModel::class.java))
-                    return SessionViewModel(appContext, availablePackages) as T
+                    return SessionViewModel(appContext, availablePackages, displayId) as T
                 }
             }
 

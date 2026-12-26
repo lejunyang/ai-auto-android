@@ -15,10 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -27,8 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
@@ -53,7 +49,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,6 +58,7 @@ import dev.aiauto.android.automation.recording.RecordedStep
 import dev.aiauto.android.automation.recording.RecordingDraft
 import dev.aiauto.android.automation.recording.RecordingStatus
 import dev.aiauto.android.ui.components.AppPickerRow
+import dev.aiauto.android.ui.components.DisplayChoices
 import dev.aiauto.android.ui.components.InstalledApp
 import dev.aiauto.android.ui.components.ProtoModalSheet
 import dev.aiauto.android.ui.components.clearFocusOnTapOutside
@@ -362,33 +358,7 @@ private fun RecordingDisplayPicker(
         color = AppColors.Ink,
         modifier = Modifier.padding(top = 20.dp, bottom = 6.dp),
     )
-    FlowRow(
-        modifier = Modifier.fillMaxWidth().selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        maxItemsInEachRow = 3,
-    ) {
-        (listOf(0) + displayIds).forEach { id ->
-            val selected = selectedId == id && !unavailable
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(if (selected) AppColors.PrimaryContainer else AppColors.Surface)
-                    .selectable(selected, enabled, Role.RadioButton) { onSelect(id) }
-                    .heightIn(min = 48.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (id == 0) stringResource(R.string.record_display_primary)
-                        else stringResource(R.string.record_display_other, id),
-                    fontSize = 14.sp,
-                    color = if (selected) AppColors.Primary else AppColors.Muted,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                )
-            }
-        }
-    }
+    DisplayChoices(displayIds, selectedId, enabled, unavailable, onSelect)
     Text(
         text = if (unavailable) stringResource(R.string.record_display_unavailable, selectedId)
             else stringResource(R.string.record_display_note),

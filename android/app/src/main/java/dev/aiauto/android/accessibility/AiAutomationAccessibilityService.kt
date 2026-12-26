@@ -35,7 +35,6 @@ class AiAutomationAccessibilityService :
     private lateinit var settingsRepository: AccessibilitySettingsRepository
     private lateinit var backend: AndroidAccessibilityBackend
     private lateinit var actionRouter: AccessibilityActionRouter
-    private lateinit var screenshotController: AccessibilityScreenshotController
     private lateinit var screenshotExecutor: ExecutorService
     private lateinit var userTouchMonitor: UserTouchMonitor
 
@@ -69,15 +68,6 @@ class AiAutomationAccessibilityService :
                 isDaemon = true
             }
         }
-        screenshotController = AccessibilityScreenshotController(
-            platform = AndroidScreenshotPlatform(
-                service = this,
-                callbackExecutor = screenshotExecutor,
-            ),
-            snapshot = ::snapshot,
-            acquireAuthorization = AutomationSessionRuntime::acquireScreenshotAuthorization,
-            isAuthorizationActive = AutomationSessionRuntime::isScreenshotAuthorizationActive,
-        )
         settingsRepository.registerListener(this)
         applyTargetPackages()
         AccessibilityRuntime.attach(this)
@@ -241,8 +231,17 @@ class AiAutomationAccessibilityService :
 
     internal suspend fun captureScreenshot(
         expectedPackage: String,
-    ): AccessibilityResult<AccessibilityScreenshot> =
-        screenshotController.capture(expectedPackage)
+        displayId: Int = 0,
+    ): AccessibilityResult<AccessibilityScreenshot> {
+        // 一次截取独占同一编号，包括异步回调中的授权、目标包与敏感节点复核。
+        val controller = AccessibilityScreenshotController(
+            platform = AndroidScreenshotPlatform(this, screenshotExecutor, displayId),
+            snapshot = { if (displayId == 0) snapshot(it) else snapshotOnDisplay(displayId) },
+            acquireAuthorization = { AutomationSessionRuntime.acquireScreenshotAuthorization(it, displayId) },
+            isAuthorizationActive = AutomationSessionRuntime::isScreenshotAuthorizationActive,
+        )
+        return controller.capture(expectedPackage)
+    }
 
     private fun applyTargetPackages() {
         val settings = settingsRepository.load()
@@ -365,6 +364,14 @@ object AccessibilityRuntime {
         expectedPackage: String,
     ): AccessibilityResult<AccessibilityScreenshot> =
         service?.captureScreenshot(expectedPackage) ?: serviceDisabled()
+
+    internal suspend fun captureScreenshotOnDisplay(
+        expectedPackage: String,
+        displayId: Int,
+    ): AccessibilityResult<AccessibilityScreenshot> {
+        require(displayId > 0)
+        return service?.captureScreenshot(expectedPackage, displayId) ?: serviceDisabled()
+    }
 
     /** 读取已捕获的 Toast 与通知文本。 */
     fun transientMessages(

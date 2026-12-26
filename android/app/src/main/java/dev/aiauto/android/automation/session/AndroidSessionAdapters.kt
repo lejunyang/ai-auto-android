@@ -8,9 +8,14 @@ import android.content.Context
 import android.content.Intent
 
 import dev.aiauto.android.accessibility.AccessibilityRuntime
+import dev.aiauto.android.accessibility.model.AccessibilityCommand
+import dev.aiauto.android.accessibility.model.AccessibilityErrorCode
 import dev.aiauto.android.accessibility.model.AccessibilityResult
 import dev.aiauto.android.accessibility.model.AccessibilityScreenshot
 import dev.aiauto.android.accessibility.settings.AccessibilitySettingsRepository
+import dev.aiauto.android.automation.recording.AndroidReplayGateway
+import dev.aiauto.android.automation.recording.ConditionWaiter
+import dev.aiauto.android.automation.recording.RecordedPredicate
 import dev.aiauto.android.bridge.AccessibilityCommandJsonParser
 import dev.aiauto.android.bridge.BridgeException
 import dev.aiauto.android.provider.AutomationPrompt
@@ -24,6 +29,9 @@ import dev.aiauto.android.provider.ProviderType
 import dev.aiauto.android.provider.VisualObservationContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.coroutines.runInterruptible
 
 class ProviderSessionPlanner internal constructor(
     private val provider: AutomationProvider,
@@ -63,16 +71,20 @@ class ProviderSessionPlanner internal constructor(
                 ?: throw SessionFailureException(
                     "The current hierarchy is unavailable for visual observation.",
                 )
-            VisualSessionObservationFactory(
+            val factory = VisualSessionObservationFactory(
+                displayId = request.displayId,
                 screenshotCapture = screenshotCapture,
                 currentSnapshot = currentSnapshot,
                 acquireAuthorization = acquireAuthorization,
                 isAuthorizationActive = isAuthorizationActive,
                 captureGeometry = captureGeometry,
-            ).create(
-                targetPackage = request.targetPackage,
-                hierarchy = hierarchy,
             )
+            try {
+                factory.create(targetPackage = request.targetPackage, hierarchy = hierarchy)
+            } catch (_: SessionImageUnavailable) {
+                // 没有图像时不向模型提供视觉动作能力。敏感内容与失效授权仍然终止。
+                null
+            }
         } else {
             null
         }
@@ -83,6 +95,7 @@ class ProviderSessionPlanner internal constructor(
             val provided = provider.planNextAction(
                 AutomationPrompt(
                     task = request.task,
+                    virtualDisplay = request.displayId > 0,
                     uiSummary = buildString {
                         appendLine("Authorized target package: ${request.targetPackage}")
                         append(request.observation.uiSummary)
@@ -186,36 +199,28 @@ class ProviderSessionPlanner internal constructor(
 
 class RuntimeSessionObserver(
     private val contextBuilder: UiContextBuilder = UiContextBuilder(),
+    private val checkDisplay: (Int) -> Unit,
 ) : SessionObserver {
-    companion object {
-        // 启动过渡：harness 自身包名，首次 observe 时放行等待 app.launch 生效。
-        private const val HARNESS_PACKAGE = "dev.aiauto.android"
-    }
-    override suspend fun observe(targetPackage: String): SessionObservation =
-        // 启动过渡：snapshot(null) 绕过前台包校验，手动检查 activePackage。
-        // 前台是 harness 自身时放行，等待 app.launch 生效。
-        when (val snapshot = AccessibilityRuntime.snapshot(null)) {
-            is AccessibilityResult.Failure -> throw SessionFailureException(
-                snapshot.error.message,
-            )
+    override suspend fun observe(request: SessionRequest): SessionObservation = read(request, false)
 
-            is AccessibilityResult.Success -> {
-                val activePackage = snapshot.value.packageName
-                    ?: throw SessionFailureException("The active UI has no package name.")
-                // 启动过渡：首次 observe 时前台可能是 harness 自身，放行等待 app.launch 生效。
-                // 安全边界：只放行 harness 自身，不放任任意包。
-                if (activePackage != targetPackage && activePackage != HARNESS_PACKAGE) {
-                    throw SessionFailureException(
-                        "The active package changed outside the authorized target.",
-                    )
-                }
-                SessionObservation(
-                    activePackage = activePackage,
-                    uiSummary = contextBuilder.build(snapshot.value),
-                    hierarchy = snapshot.value,
-                )
+    override suspend fun beforeAction(request: SessionRequest): SessionObservation = read(request, true)
+
+    private suspend fun read(request: SessionRequest, beforeAction: Boolean): SessionObservation {
+        val root = if (request.displayId > 0) {
+            awaitSessionWindow(request, beforeAction, checkDisplay)
+        } else {
+            // 主屏仍允许本应用处于启动过渡，包名准入由引擎统一复核。
+            when (val snapshot = AccessibilityRuntime.snapshot(null)) {
+                is AccessibilityResult.Failure -> throw SessionFailureException(snapshot.error.message)
+                is AccessibilityResult.Success -> snapshot.value
             }
         }
+        return SessionObservation(
+            activePackage = root.packageName ?: throw SessionFailureException("The active UI has no package name."),
+            uiSummary = contextBuilder.build(root),
+            hierarchy = root,
+        )
+    }
 }
 
 class RuntimeSessionExecutor(
@@ -227,7 +232,49 @@ class RuntimeSessionExecutor(
 
     override suspend fun execute(
         action: ProviderAction,
+        request: SessionRequest,
+    ): SessionExecutionResult {
+        if (request.displayId > 0) {
+            requireSessionCapability(action.type)
+            applicationContext.checkSessionDisplay(request.displayId)
+            if (action.type == "ui.wait" || action.type == "ui.assert") {
+                return checkDisplayCondition(action, request)
+            }
+        }
+        return executeAllowed(action, request.targetPackage, request.displayId)
+    }
+
+    // 等待和断言复用定屏回放的只读条件求值，暂停或停止不产生新输入。
+    private suspend fun checkDisplayCondition(
+        action: ProviderAction,
+        request: SessionRequest,
+    ): SessionExecutionResult {
+        val params = action.params
+        val stableMs = params["stableDurationMs"]?.jsonPrimitive?.longOrNull
+        val predicate = RecordedPredicate(
+            kind = params.getValue("kind").jsonPrimitive.content,
+            operator = params.getValue("operator").jsonPrimitive.content,
+            target = params["target"] as? JsonObject,
+            expected = params["expected"],
+            stableDurationMs = stableMs,
+            timeoutMs = params["timeoutMs"]?.jsonPrimitive?.longOrNull ?: (5_000 + (stableMs ?: 0)),
+        )
+        val waiter = ConditionWaiter(AndroidReplayGateway(displayId = request.displayId))
+        val result = runInterruptible { waiter.await(predicate, setOf(request.targetPackage)) }
+        return when (result) {
+            is AccessibilityResult.Failure -> throw displayFailure(result.error.code, request.displayId)
+            is AccessibilityResult.Success -> if (result.value) {
+                SessionExecutionResult("The requested UI condition was met.")
+            } else {
+                throw SessionFailureException("这块屏上的应用没有在规定时间内满足条件。")
+            }
+        }
+    }
+
+    private suspend fun executeAllowed(
+        action: ProviderAction,
         targetPackage: String,
+        displayId: Int,
     ): SessionExecutionResult = when (action.type) {
         "app.launch" -> launchApp(action, targetPackage)
         "app.stop" -> throw SessionFailureException(
@@ -241,7 +288,7 @@ class RuntimeSessionExecutor(
             SessionExecutionResult("Waited for ${durationMs}ms.")
         }
         "ui.assert" -> SessionExecutionResult("Assertion deferred to verification.")
-        else -> executeAccessibilityAction(action)
+        else -> executeAccessibilityAction(action, displayId, targetPackage)
     }
 
     private fun launchApp(
@@ -265,6 +312,8 @@ class RuntimeSessionExecutor(
 
     private fun executeAccessibilityAction(
         action: ProviderAction,
+        displayId: Int,
+        targetPackage: String,
     ): SessionExecutionResult {
         val command = try {
             commandParser.parse(
@@ -276,8 +325,23 @@ class RuntimeSessionExecutor(
         } catch (error: BridgeException) {
             throw SessionFailureException(error.message ?: "The action cannot be executed.", error)
         }
-        return when (val result = AccessibilityRuntime.execute(command)) {
-            is AccessibilityResult.Failure -> throw SessionFailureException(result.error.message)
+        val result = if (displayId == 0) {
+            AccessibilityRuntime.execute(command)
+        } else {
+            // 没有控件选择器的整屏滚动也必须在提交时复核目标应用。
+            val bound = if (command is AccessibilityCommand.Scroll) {
+                command.copy(expectedPackage = targetPackage)
+            } else command
+            AccessibilityRuntime.executeOnDisplay(bound, displayId)
+        }
+        return when (result) {
+            is AccessibilityResult.Failure -> {
+                if (displayId > 0 && result.error.code in setOf(
+                        AccessibilityErrorCode.DEVICE_LOCKED, AccessibilityErrorCode.DISPLAY_NOT_FOUND,
+                    )
+                ) throw displayFailure(result.error.code, displayId)
+                throw SessionFailureException(result.error.message)
+            }
             is AccessibilityResult.Success -> SessionExecutionResult(
                 "Executed ${action.type} through ${result.value.route.name.lowercase()}.",
             )
@@ -320,16 +384,19 @@ class AndroidAutomationSessionFactory(
             )
         }
         AutomationSessionEngine(
-            observer = RuntimeSessionObserver(),
-            planner = ProviderSessionPlanner(
-                provider = provider,
-                captureGeometry = AndroidVisualCaptureGeometryProvider(
-                    applicationContext,
-                )::capture,
-                visualContextFactory = AndroidAuthorizedVisualActionContextFactory(
-                    applicationContext,
-                ),
-            ),
+            observer = RuntimeSessionObserver(checkDisplay = applicationContext::checkSessionDisplay),
+            planner = SessionPlanner { request ->
+                // 屏幕来自本次不可变请求。Provider 保持会话级实例，不读取界面上下一次的选择。
+                val display = SessionVisualSource(applicationContext, request.displayId)
+                ProviderSessionPlanner(
+                    provider = provider,
+                    currentSnapshot = display::snapshot,
+                    acquireAuthorization = display::authorization,
+                    captureGeometry = display.geometry::capture,
+                    visualContextFactory = AndroidAuthorizedVisualActionContextFactory(display),
+                    screenshotCapture = display::capture,
+                ).plan(request)
+            },
             executor = RuntimeSessionExecutor(applicationContext),
             riskPolicy = AutomationRiskPolicy(settings.targetPackages),
             limits = limits,

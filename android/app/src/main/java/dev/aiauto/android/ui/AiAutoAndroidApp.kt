@@ -58,7 +58,7 @@ private object Route {
     const val SKILLS = "skills"
     const val HISTORY = "history"
     const val SETTINGS = "settings"
-    const val SESSION = "session?task={task}"
+    const val SESSION = "session?task={task}&displayId={displayId}"
     const val RECORDING = "recording?scriptId={scriptId}&startRecording={startRecording}"
     const val PROVIDER = "provider"
     const val ACCESSIBILITY = "accessibility"
@@ -70,8 +70,8 @@ private object Route {
      * 破坏 query 解析；NavType.StringType 在回读时自动 decode，因此只需单次编码，
      * 不会双重编码。
      */
-    fun session(task: String = ""): String =
-        "session?task=${Uri.encode(task)}"
+    fun session(task: String, displayId: Int): String =
+        "session?task=${Uri.encode(task)}" + if (displayId == 0) "" else "&displayId=$displayId"
 
     /**
      * 构造录制路由。scriptId 为 UUID 但仍统一编码以防御异常输入；
@@ -189,8 +189,8 @@ fun AiAutoAndroidApp(
                     accessibilityEnabled = accessibilityEnabled,
                     targetPackages = targetPackages,
                     scriptStore = recordingScriptStore,
-                    onStartTask = { task ->
-                        navController.navigate(Route.session(task))
+                    onStartTask = { task, displayId ->
+                        navController.navigate(Route.session(task, displayId))
                     },
                     onOpenSkill = { scriptId ->
                         navController.navigate(Route.recording(scriptId = scriptId))
@@ -260,6 +260,10 @@ fun AiAutoAndroidApp(
                         type = NavType.StringType
                         defaultValue = ""
                     },
+                    navArgument("displayId") {
+                        type = NavType.IntType
+                        defaultValue = 0
+                    },
                 ),
             ) { backStackEntry ->
                 val initialTask = backStackEntry.arguments?.getString("task").orEmpty()
@@ -268,6 +272,7 @@ fun AiAutoAndroidApp(
                     factory = SessionViewModel.factory(
                         appContext = LocalContext.current.applicationContext,
                         availablePackages = sessionFactory.configuredTargetPackages().sorted(),
+                        displayId = requireNotNull(backStackEntry.arguments).getInt("displayId"),
                     ),
                 )
                 SessionScreen(

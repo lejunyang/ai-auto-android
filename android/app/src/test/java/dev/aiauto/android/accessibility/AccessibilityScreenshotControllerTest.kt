@@ -28,6 +28,15 @@ import org.junit.Test
 
 class AccessibilityScreenshotControllerTest {
     @Test
+    fun `platform uses only the authorized secondary screen`() {
+        val service = mockk<AccessibilityService>(relaxed = true)
+        val platform = AndroidScreenshotPlatform(service, Executor(Runnable::run), displayId = 4)
+        platform.capture(node().bounds) {}
+        verify(exactly = 1) { service.takeScreenshot(4, any(), any()) }
+        verify(exactly = 0) { service.takeScreenshot(0, any(), any()) }
+    }
+
+    @Test
     fun `capture rejects unsupported platform before authorization BitsUT`() = runTest {
         var platformCalls = 0
         val controller = controller(

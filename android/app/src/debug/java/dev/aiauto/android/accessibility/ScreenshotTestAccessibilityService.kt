@@ -56,10 +56,10 @@ class ScreenshotTestAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         userTouchMonitor = UserTouchMonitor(
-            notifyUserTouch = { packageName ->
+            notifyUserTouch = { packageName, displayId ->
                 userTouchCount.incrementAndGet()
                 userTouchLatch.countDown()
-                val handled = AutomationSessionRuntime.notifyUserTouch(packageName)
+                val handled = AutomationSessionRuntime.notifyUserTouch(packageName, displayId)
                 runtimeStopHandled.set(handled)
                 handled
             },

@@ -6,11 +6,11 @@ package dev.aiauto.android.automation.session.service
  * 职责：
  * - 持有 AutomationSessionEngine 的生命周期，Activity 仅为 UI 展示层。
  * - 在会话运行期间显示前台通知，提供暂停/停止入口，用户随时可收回控制权。
- * - 监听屏幕锁定（ACTION_SCREEN_OFF），锁屏时强制暂停会话（安全边界，不可配置关闭）。
+ * - 监听屏幕锁定（ACTION_SCREEN_OFF），熄屏时暂停主屏会话、停止副屏会话（安全边界，不可配置关闭）。
  * - 单会话约束：已有会话运行时，禁止启动第二会话。
  * - 切到目标 App 导致控制 App 后台时，会话继续运行（前台服务保活），不暂停。
  *
- * 不承诺永久后台或锁屏自动执行：锁屏时暂停，服务被系统杀死时会话结束。
+ * 不承诺永久后台或锁屏自动执行：熄屏时暂停或停止，服务被系统杀死时会话结束。
  */
 
 import android.app.Notification
@@ -52,6 +52,7 @@ class AutomationSessionService : Service() {
     private var edgeLightController: EdgeLightController? = null
     private var screenOffReceiver: ScreenOffReceiver? = null
     private var currentTask: String = ""
+    private var screenLabel: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,7 +72,7 @@ class AutomationSessionService : Service() {
             ACTION_START -> handleStart(intent)
             ACTION_PAUSE -> SessionRuntime.getCoordinator()?.pause()
             ACTION_RESUME -> SessionRuntime.getCoordinator()?.resume()
-            ACTION_STOP -> handleStop()
+            ACTION_STOP -> handleStop(startId)
         }
         return START_NOT_STICKY
     }
@@ -82,7 +83,7 @@ class AutomationSessionService : Service() {
      * 但 coordinator 可能仍 Active。由 coordinator 负责 forced state（5秒超时），
      * Service 等待终态后再停止自身。
      */
-    private fun handleStop() {
+    private fun handleStop(startId: Int) {
         val coordinator = SessionRuntime.getCoordinator() ?: run {
             stopSelf()
             return
@@ -99,16 +100,20 @@ class AutomationSessionService : Service() {
                 waited += pollInterval
             }
             // 无论是否收到终态，停止 Service。coordinator 内部已处理 forced cleanup。
-            stopSelf()
+            stopSelf(startId)
         }
     }
 
     /** 处理启动会话请求：先立即 foreground，再验证 request/coordinator，失败 stopForeground。 */
     private fun handleStart(intent: Intent) {
+        // 重复启动不能替换现有会话的屏，也不能销毁仍在执行的服务。
+        if (SessionRuntime.getCoordinator()?.isActive == true) return
+        val displayId = if (intent.hasExtra(EXTRA_DISPLAY_ID)) intent.getIntExtra(EXTRA_DISPLAY_ID, -1) else 0
         val task = intent.getStringExtra(EXTRA_TASK) ?: ""
         val targetPackage = intent.getStringExtra(EXTRA_TARGET_PACKAGE) ?: ""
         val screenshotsAllowed = intent.getBooleanExtra(EXTRA_SCREENSHOTS_ALLOWED, false)
-        currentTask = task
+        screenLabel = if (displayId > 0) "显示 $displayId · " else ""
+        currentTask = screenLabel + task
 
         // 先立即启动 foreground 通知，避免超过 5 秒系统限制导致 ANR/异常。
         startForeground(NOTIFICATION_ID, buildRunningNotification())
@@ -124,7 +129,7 @@ class AutomationSessionService : Service() {
         }
 
         // 验证 request 完整性。
-        if (task.isBlank() || targetPackage.isBlank()) {
+        if (displayId < 0 || task.isBlank() || targetPackage.isBlank()) {
             android.util.Log.w("SessionService", "handleStart: task/targetPackage blank, stopSelf")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -136,6 +141,7 @@ class AutomationSessionService : Service() {
             task = task,
             targetPackage = targetPackage,
             screenshotsAllowed = screenshotsAllowed,
+            displayId = displayId,
         )
 
         // coordinator.start 非阻塞，立即返回是否被接受。
@@ -151,6 +157,8 @@ class AutomationSessionService : Service() {
 
         // 启动受控悬浮窗：需 SYSTEM_ALERT_WINDOW 权限，无权限时安全返回不崩溃。
         android.util.Log.i("SessionService", "creating OverlayController and show()")
+        overlayController?.destroy()
+        edgeLightController?.destroy()
         overlayController = OverlayController(this).apply {
             setActions(buildOverlayActions(coordinator))
             updateState(OverlaySessionState.Running(currentTask))
@@ -169,15 +177,14 @@ class AutomationSessionService : Service() {
                 updateOverlay(sessionState.phase, currentTask, sessionState.failureMessage)
                 if (sessionState.phase in TERMINAL_PHASES) {
                     // 会话终态后，延迟停止服务（让用户看到结果通知与悬浮窗）。
-                    serviceScope.launch {
-                        kotlinx.coroutines.delay(NOTIFICATION_FINISHED_DURATION_MS)
-                        stopSelf()
-                    }
+                    // 收集器取消时一起撤销，避免前一轮的延迟销毁误停重试任务。
+                    kotlinx.coroutines.delay(NOTIFICATION_FINISHED_DURATION_MS)
+                    stopSelf()
                 }
             }
         }
 
-        // 注册锁屏监听：锁屏时强制暂停。
+        // 注册锁屏监听：主屏暂停，副屏停止。
         registerScreenOffReceiver()
     }
 
@@ -242,7 +249,7 @@ class AutomationSessionService : Service() {
         ensureChannel()
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("AI 自动化运行中")
-            .setContentText("正在执行任务")
+            .setContentText(screenLabel + "正在执行任务")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
             .setContentIntent(buildContentIntent())
@@ -264,7 +271,7 @@ class AutomationSessionService : Service() {
         ensureChannel()
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("AI 自动化已暂停")
-            .setContentText("任务已暂停")
+            .setContentText(screenLabel + "任务已暂停")
             .setSmallIcon(android.R.drawable.ic_media_pause)
             .setOngoing(true)
             .setContentIntent(buildContentIntent())
@@ -285,8 +292,14 @@ class AutomationSessionService : Service() {
     private fun buildFinishedNotification(message: String, isError: Boolean): Notification {
         ensureChannel()
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(if (isError) "AI 自动化失败" else "AI 自动化完成")
-            .setContentText(message)
+            .setContentTitle(
+                when {
+                    isError -> "AI 自动化失败"
+                    screenLabel.isEmpty() -> "AI 自动化完成"
+                    else -> "AI 自动化$message"
+                },
+            )
+            .setContentText(screenLabel + message)
             .setSmallIcon(
                 if (isError) android.R.drawable.ic_dialog_alert
                 else android.R.drawable.ic_dialog_info
@@ -337,7 +350,7 @@ class AutomationSessionService : Service() {
         }
     }
 
-    /** 注册锁屏广播接收器：锁屏时强制暂停会话。 */
+    /** 注册锁屏广播接收器：熄屏时暂停主屏会话、停止副屏会话。 */
     private fun registerScreenOffReceiver() {
         if (screenOffReceiver != null) return
         screenOffReceiver = ScreenOffReceiver().also { receiver ->
@@ -358,12 +371,11 @@ class AutomationSessionService : Service() {
         }
     }
 
-    /** 锁屏广播接收器：收到 SCREEN_OFF 时暂停当前会话。 */
+    /** 锁屏广播接收器：收到 SCREEN_OFF 时按当前会话的显示执行安全停机。 */
     private inner class ScreenOffReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                // 锁屏时强制暂停：安全边界，不可配置关闭。
-                SessionRuntime.getCoordinator()?.pause()
+                SessionRuntime.getCoordinator()?.onScreenOff()
             }
         }
     }
@@ -401,6 +413,7 @@ class AutomationSessionService : Service() {
         const val ACTION_RESUME = "dev.aiauto.android.action.RESUME_SESSION"
         const val ACTION_STOP = "dev.aiauto.android.action.STOP_SESSION"
 
+        const val EXTRA_DISPLAY_ID = "extra_display_id"
         const val EXTRA_TASK = "extra_task"
         const val EXTRA_TARGET_PACKAGE = "extra_target_package"
         const val EXTRA_SCREENSHOTS_ALLOWED = "extra_screenshots_allowed"
@@ -414,12 +427,14 @@ class AutomationSessionService : Service() {
             task: String,
             targetPackage: String = "",
             screenshotsAllowed: Boolean = false,
+            displayId: Int = 0,
         ) {
             val intent = Intent(context, AutomationSessionService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_TASK, task)
                 putExtra(EXTRA_TARGET_PACKAGE, targetPackage)
                 putExtra(EXTRA_SCREENSHOTS_ALLOWED, screenshotsAllowed)
+                if (displayId != 0) putExtra(EXTRA_DISPLAY_ID, displayId)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
