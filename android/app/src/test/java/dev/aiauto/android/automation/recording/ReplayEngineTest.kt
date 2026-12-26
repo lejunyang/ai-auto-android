@@ -255,6 +255,24 @@ class ReplayEngineTest {
     }
 
     @Test
+    fun `a script with an unrecorded step is rejected before any action`() {
+        val source = script(clickAction(node()))
+        val gap = RecordedStep("gap", action = RecordedAction("recording.gap", buildJsonObject {
+            put("event", JsonPrimitive("click"))
+        }))
+        for (id in listOf(null, 0, 3)) {
+            val gateway = FakeGateway(mutableListOf(success(node())), displayId = id)
+            val report = engine(gateway).replay(source.copy(steps = source.steps + gap))
+            assertFalse(report.succeeded)
+            assertEquals("gap", report.steps.single().stepId)
+            assertEquals("STEP_NOT_RECORDED", report.steps.single().errorCode)
+            assertEquals(0, report.steps.single().attempts)
+            assertTrue(gateway.executed.isEmpty())
+            assertEquals(1, gateway.snapshots.size)
+        }
+    }
+
+    @Test
     fun `semantic action executes when exactly one node matches`() {
         val node = node(resourceId = "com.example:id/save")
         val gateway = FakeGateway(snapshots = mutableListOf(success(node)))

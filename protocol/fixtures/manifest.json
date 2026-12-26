@@ -172,6 +172,45 @@
       }
     },
     {
+      "name": "automation script 1.1 keeps a visible gap for an unrecorded step",
+      "schema": "automation-script-v1.1.schema.json",
+      "data": {
+        "id": "ec43ff73-c501-4c55-8785-9a812f009c1e",
+        "schemaVersion": "1.1",
+        "revision": 1,
+        "name": "Recording with a missing step",
+        "targetPackages": [
+          "com.example.notes"
+        ],
+        "createdAt": "2026-12-26T01:30:00Z",
+        "updatedAt": "2026-12-26T01:30:00Z",
+        "provenance": "semantic",
+        "requirements": {
+          "minApiLevel": 30,
+          "capabilities": []
+        },
+        "steps": [
+          {
+            "id": "786161ea-3432-48b3-a8c2-a53d9e548aa4",
+            "recordedAtMs": 320,
+            "provenance": "semantic",
+            "enabled": true,
+            "action": {
+              "type": "recording.gap",
+              "params": {
+                "event": "click"
+              }
+            },
+            "retry": {
+              "maxAttempts": 2,
+              "backoffMs": 250
+            },
+            "failurePolicy": "stop"
+          }
+        ]
+      }
+    },
+    {
       "name": "automation script 1.1 with visual editing metadata",
       "schema": "automation-script-v1.1.schema.json",
       "data": {
@@ -811,6 +850,47 @@
             "retry": {
               "maxAttempts": 1,
               "backoffMs": 0
+            },
+            "failurePolicy": "stop"
+          }
+        ]
+      }
+    },
+    {
+      "name": "automation script 1.1 gap cannot carry event content",
+      "schema": "automation-script-v1.1.schema.json",
+      "expectedError": "oneOf",
+      "data": {
+        "id": "ec43ff73-c501-4c55-8785-9a812f009c1e",
+        "schemaVersion": "1.1",
+        "revision": 1,
+        "name": "Recording with a missing step",
+        "targetPackages": [
+          "com.example.notes"
+        ],
+        "createdAt": "2026-12-26T01:30:00Z",
+        "updatedAt": "2026-12-26T01:30:00Z",
+        "provenance": "semantic",
+        "requirements": {
+          "minApiLevel": 30,
+          "capabilities": []
+        },
+        "steps": [
+          {
+            "id": "786161ea-3432-48b3-a8c2-a53d9e548aa4",
+            "recordedAtMs": 320,
+            "provenance": "semantic",
+            "enabled": true,
+            "action": {
+              "type": "recording.gap",
+              "params": {
+                "event": "setText",
+                "text": "must-not-be-stored"
+              }
+            },
+            "retry": {
+              "maxAttempts": 2,
+              "backoffMs": 250
             },
             "failurePolicy": "stop"
           }

@@ -188,6 +188,58 @@ class RecordingRuntimeTest {
         }
     }
 
+    @Test
+    fun `observer follows the bound display and learns the current binding when it reconnects`() {
+        val seen = mutableListOf<String>()
+        val sink = RecordingEventSink { }
+        val old: (Int?) -> Unit = { seen += "old $it" }
+        val new: (Int?) -> Unit = { seen += "new $it" }
+        try {
+            RecordingRuntime.observe(old)
+            RecordingRuntime.attach(sink, 4)
+            RecordingRuntime.attach(sink, 4)
+            RecordingRuntime.detach(RecordingEventSink { })
+            RecordingRuntime.observe(new)
+            RecordingRuntime.stopObserving(old)
+            RecordingRuntime.detach(sink)
+            RecordingRuntime.stopObserving(new)
+            RecordingRuntime.attach(sink)
+            assertEquals(listOf("old null", "old 4", "new 4", "new null"), seen)
+        } finally {
+            RecordingRuntime.stopObserving(new)
+            RecordingRuntime.detach(sink)
+        }
+    }
+
+    @Test
+    fun `actions whose source is gone leave a visible gap without any event content`() {
+        for ((type, name) in listOf(
+            AccessibilityEvent.TYPE_VIEW_CLICKED to "click",
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED to "longClick",
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED to "setText",
+        )) {
+            val machine = RecordingStateMachine(clockMs = { 1_000L }, idFactory = { "step" })
+            machine.start("Gap", setOf("com.example"))
+            val sink = RecordingEventSink { machine.accept(it) }
+            val event = mockk<AccessibilityEvent>(relaxed = true)
+            every { event.packageName } returns "com.example"
+            every { event.eventType } returns type
+            every { event.text } returns mutableListOf("private-value")
+            every { event.contentDescription } returns "private-description"
+            RecordingRuntime.attach(sink)
+            try {
+                RecordingRuntime.publish(event, source = null, displayId = 0, receivedAtMs = 1_100L)
+            } finally {
+                RecordingRuntime.detach(sink)
+            }
+            val step = machine.current().steps.single()
+            assertEquals("recording.gap", step.action.type)
+            assertEquals("{\"event\":\"$name\"}", step.action.params.toString())
+            assertEquals(null, step.waitAfter)
+            assertEquals(false, step.toString().contains("private"))
+        }
+    }
+
     private fun node() = UiNodeSnapshot(
         packageName = "com.example",
         className = "android.widget.Button",

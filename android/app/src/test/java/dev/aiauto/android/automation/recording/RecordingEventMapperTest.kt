@@ -106,8 +106,10 @@ class RecordingEventMapperTest {
     }
 
     @Test
-    fun `click without a source node is ignored`() {
-        assertNull(mapper.map(event(type = RecordingEventType.CLICK, source = null)))
+    fun `click without a source node becomes a gap while a sourceless scroll is ignored`() {
+        val gap = mapper.map(event(type = RecordingEventType.CLICK, source = null))
+        assertEquals("recording.gap", gap?.action?.type)
+        assertNull(mapper.map(event(type = RecordingEventType.SCROLLED, source = null)))
     }
 
     @Test

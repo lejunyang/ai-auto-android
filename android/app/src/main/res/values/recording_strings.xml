@@ -23,6 +23,8 @@
     <string name="recording_step_count">%1$d 个步骤</string>
     <string name="recording_step_time">录制时间 +%1$d ms</string>
     <string name="recording_secret_step">敏感输入：仅保存 secret 引用</string>
+    <string name="recording_gap_step">当时界面已经变化，无法确定操作的是哪个控件，相关内容也没有保存。请重新录制；确认不需要这一步时，可在编辑器里删除这个标记。</string>
+    <string name="recording_gap_count">有 %1$d 步没录到。请重新录制，或在编辑器里删除标记后再回放。</string>
     <string name="recording_secret_required">此脚本包含敏感输入。回放前必须提供对应的 secret，明文不会写入脚本。</string>
     <string name="recording_secret_label">本次回放 secret：%1$s</string>
     <string name="recording_secret_memory_notice">仅保留在当前详情页内存中，离开页面后立即丢弃。</string>

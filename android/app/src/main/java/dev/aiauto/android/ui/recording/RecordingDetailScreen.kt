@@ -69,6 +69,7 @@ fun RecordingDetailScreen(
                 text = stringResource(R.string.recording_step_count, script.steps.size),
                 style = MaterialTheme.typography.titleMedium,
             )
+            RecordingGapNotice(script.steps)
             if (requiredSecretRefs.isNotEmpty()) {
                 Card {
                     Text(

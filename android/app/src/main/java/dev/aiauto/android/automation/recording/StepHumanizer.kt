@@ -49,6 +49,11 @@ object StepHumanizer {
             "ui.wait" -> describeWait(action.params, packageLabel)
             "ui.assert" -> "断言界面状态"
             "task.finish" -> "结束任务"
+            RECORDING_GAP_ACTION -> "这里有一步没录到：" + when (action.params["event"]) {
+                JsonPrimitive("longClick") -> "长按"
+                JsonPrimitive("setText") -> "输入文本"
+                else -> "点击"
+            }
             else -> "执行 ${action.type}"
         }
     }

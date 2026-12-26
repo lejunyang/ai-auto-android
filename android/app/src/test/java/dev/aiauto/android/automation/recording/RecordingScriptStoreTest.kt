@@ -395,6 +395,25 @@ class RecordingScriptStoreTest {
     }
 
     @Test
+    fun `an unrecorded step survives storage and strict import but accepts no event content`() {
+        val store = RecordingScriptStore(temporaryFolder.newFolder("gap"))
+        fun gap(vararg params: Pair<String, String>) = script(SCRIPT_ID, "Gap").copy(
+            steps = listOf(
+                RecordedStep(
+                    id = STEP_ID,
+                    action = RecordedAction("recording.gap", JsonObject(params.toMap().mapValues { JsonPrimitive(it.value) })),
+                ),
+            ),
+        )
+        val valid = gap("event" to "click")
+        store.save(valid)
+        assertEquals(valid, store.get(SCRIPT_ID))
+        assertEquals(valid, store.importScript(store.exportScript(valid)))
+        assertThrows(IllegalArgumentException::class.java) { store.save(gap("event" to "click", "text" to "leak")) }
+        assertThrows(Exception::class.java) { store.importScript(store.exportScript(gap("event" to "other"))) }
+    }
+
+    @Test
     fun `text actions cannot contain both literal and secret input`() {
         val directory = temporaryFolder.newFolder("invalid-secret")
         val store = RecordingScriptStore(directory)

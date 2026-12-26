@@ -599,6 +599,9 @@ class RecordingScriptStore private constructor(
             }
 
             "ui.wait", "ui.assert" -> validatePredicateObject(action.params)
+            RECORDING_GAP_ACTION ->
+                require(action.params["event"]?.jsonPrimitive?.contentOrNull in GAP_EVENTS)
+
             "ui.back", "ui.home", "ui.recents" -> require(action.params.isEmpty())
             "task.finish" -> action.params["summary"]?.let {
                 require(it.jsonPrimitive.content.length <= 4_096)
@@ -753,7 +756,9 @@ class RecordingScriptStore private constructor(
             "ui.wait" to PREDICATE_KEYS,
             "ui.assert" to PREDICATE_KEYS,
             "task.finish" to setOf("summary"),
+            RECORDING_GAP_ACTION to setOf("event"),
         )
+        private val GAP_EVENTS = setOf("click", "longClick", "setText")
         private val SENSITIVE_EXPORT_KEYS = setOf(
             "accesstoken",
             "apikey",

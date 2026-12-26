@@ -57,6 +57,7 @@ import dev.aiauto.android.R
 import dev.aiauto.android.automation.recording.RecordedStep
 import dev.aiauto.android.automation.recording.RecordingDraft
 import dev.aiauto.android.automation.recording.RecordingStatus
+import dev.aiauto.android.automation.recording.isGap
 import dev.aiauto.android.ui.components.AppPickerRow
 import dev.aiauto.android.ui.components.DisplayChoices
 import dev.aiauto.android.ui.components.InstalledApp
@@ -281,6 +282,7 @@ fun RecordingSessionScreen(
             color = AppColors.Ink,
             modifier = Modifier.padding(top = 24.dp, bottom = 8.dp),
         )
+        RecordingGapNotice(draft.steps)
         if (draft.steps.isEmpty()) {
             Text(
                 text = stringResource(R.string.recording_no_steps),
@@ -564,6 +566,20 @@ private fun SecondaryButton(
     }
 }
 
+/** 预览只列最近的步骤，较早的缺口需要在列表上方汇总，避免用户没看到就保存。 */
+@Composable
+internal fun RecordingGapNotice(steps: List<RecordedStep>) {
+    val missing = steps.count(RecordedStep::isGap)
+    if (missing == 0) return
+    Text(
+        text = stringResource(R.string.recording_gap_count, missing),
+        fontSize = 12.sp,
+        lineHeight = 18.sp,
+        color = androidx.compose.ui.graphics.Color(0xFF9B6419),
+        modifier = Modifier.padding(bottom = 4.dp),
+    )
+}
+
 @Composable
 internal fun RecordingStepCard(
     number: Int,
@@ -600,6 +616,14 @@ internal fun RecordingStepCard(
                 Text(
                     text = stringResource(R.string.recording_secret_step),
                     fontSize = 11.sp,
+                    color = androidx.compose.ui.graphics.Color(0xFF9B6419),
+                )
+            }
+            if (step.isGap()) {
+                Text(
+                    text = stringResource(R.string.recording_gap_step),
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
                     color = androidx.compose.ui.graphics.Color(0xFF9B6419),
                 )
             }

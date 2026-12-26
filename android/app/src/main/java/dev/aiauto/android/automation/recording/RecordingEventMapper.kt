@@ -47,7 +47,7 @@ class RecordingEventMapper {
                     params = buildJsonObject { put("target", it.toTargetJson()) },
                 ),
             )
-        }
+        } ?: gap(event)
 
         RecordingEventType.LONG_CLICK -> event.source?.let {
             MappedRecordingAction(
@@ -56,9 +56,10 @@ class RecordingEventMapper {
                     params = buildJsonObject { put("target", it.toTargetJson()) },
                 ),
             )
-        }
+        } ?: gap(event)
 
-        RecordingEventType.TEXT_CHANGED -> mapText(event)
+        RecordingEventType.TEXT_CHANGED -> if (event.source == null) gap(event) else mapText(event)
+        // 滚动不留缺口：关窗时列表会自行滚动，来源失效的滚动无法与用户操作区分。
         RecordingEventType.SCROLLED -> event.source?.let { source ->
             MappedRecordingAction(
                 RecordedAction(
@@ -84,6 +85,25 @@ class RecordingEventMapper {
             ),
         )
     }
+
+    /** 来源已失效又找不回时留下缺口。不写文本，因为此时无法判断它是否敏感。 */
+    private fun gap(event: RecordingEvent) = MappedRecordingAction(
+        RecordedAction(
+            type = RECORDING_GAP_ACTION,
+            params = buildJsonObject {
+                put(
+                    "event",
+                    JsonPrimitive(
+                        when (event.type) {
+                            RecordingEventType.LONG_CLICK -> "longClick"
+                            RecordingEventType.TEXT_CHANGED -> "setText"
+                            else -> "click"
+                        },
+                    ),
+                )
+            },
+        ),
+    )
 
     private fun mapText(event: RecordingEvent): MappedRecordingAction? {
         val source = event.source ?: return null

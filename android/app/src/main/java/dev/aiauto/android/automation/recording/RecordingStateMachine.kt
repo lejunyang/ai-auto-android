@@ -9,6 +9,7 @@ import java.util.UUID
 
 import dev.aiauto.android.accessibility.model.GlobalAction
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 class RecordingStateMachine(
     private val eventMapper: RecordingEventMapper = RecordingEventMapper(),
@@ -163,6 +164,11 @@ class RecordingStateMachine(
             return draft
         }
 
+        // 一次输入会产生多个文本事件，来源失效时只算一处缺口；点击则逐次保留。
+        if (mapped.action.type == RECORDING_GAP_ACTION && draft.steps.lastOrNull()?.action == mapped.action &&
+            mapped.action.params["event"] == JsonPrimitive("setText")
+        ) return draft
+
         // wait 噪声去重：ui.wait 与上一个 ui.wait 包名相同时跳过；首个 wait 也跳过（录制开始即记等待噪声）。
         if (mapped.action.type == "ui.wait") {
             val prev = draft.steps.lastOrNull()
@@ -195,7 +201,7 @@ class RecordingStateMachine(
     }
 
     private fun RecordedAction.defaultWaitAfter(): RecordedPredicate? =
-        if (type == "ui.wait") null else stableWait()
+        if (type == "ui.wait" || type == RECORDING_GAP_ACTION) null else stableWait()
 
     private fun stableWait(): RecordedPredicate = RecordedPredicate(
         kind = "uiStable",

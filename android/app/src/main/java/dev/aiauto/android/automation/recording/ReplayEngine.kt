@@ -302,6 +302,15 @@ class ReplayEngine(
             requiresIntervention = false,
             steps = listOf(failure(step, 0, code, message)),
         )
+        // 已知缺步的脚本不能执行前半段再停在半路，也不能跳过缺口继续。
+        val gap = script.steps.indexOfFirst(RecordedStep::isGap)
+        if (gap >= 0) {
+            return reject(
+                script.steps[gap],
+                "STEP_NOT_RECORDED",
+                "Step ${gap + 1} was not recorded. Record it again, or delete the marker if it is not needed",
+            )
+        }
         // 在读取 secret、申请视觉授权或执行任何前缀之前审查完整脚本。新动作默认不可定向。
         if ((gateway.displayId ?: 0) > 0) {
             val index = script.steps.indexOfFirst { !it.supportsVirtualDisplay() }

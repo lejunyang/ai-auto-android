@@ -31,6 +31,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
+import dev.aiauto.android.automation.recording.RECORDING_GAP_ACTION
 import dev.aiauto.android.automation.recording.RecordedAction
 import dev.aiauto.android.automation.recording.RecordedStep
 import dev.aiauto.android.provider.ProviderConfig
@@ -238,6 +239,7 @@ class SkillLanguageGenerator(
             "ui.wait" -> "等待界面条件满足"
             "ui.assert" -> "断言界面状态"
             "task.finish" -> "结束任务"
+            RECORDING_GAP_ACTION -> "（这里有一步没录到，内容未知）"
             else -> "执行动作 ${action.type}"
         }
         val disabledHint = if (!step.enabled) "（已禁用）" else ""

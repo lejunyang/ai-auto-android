@@ -123,6 +123,11 @@ data class RecordedStep(
     val failurePolicy: String = "stop",
 )
 
+/** 录制时确有一步但无法确认目标的占位动作。只记事件种类，不带目标和文本，且不可执行。 */
+const val RECORDING_GAP_ACTION = "recording.gap"
+
+fun RecordedStep.isGap(): Boolean = action.type == RECORDING_GAP_ACTION
+
 @Serializable
 data class RecordedAction(
     val type: String,
