@@ -62,6 +62,8 @@ class RecordingStateMachineTest {
             listOf("ui.back", "ui.home", "ui.recents"),
             machine.current().steps.map { it.action.type },
         )
+        // 离开目标应用后无法等它稳定，只有 Back 保留默认后置等待。
+        assertEquals(listOf("uiStable", null, null), machine.current().steps.map { it.waitAfter?.kind })
     }
 
     @Test

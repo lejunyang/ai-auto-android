@@ -142,6 +142,9 @@ val SYSTEM_GAP_LABELS = mapOf(
     "keyboardShortcuts" to "打开快捷键帮助",
 )
 
+/** 执行后目标应用会离开前台的动作，不能用“目标界面稳定”作为后置条件。 */
+val TARGET_LEAVING_ACTIONS = setOf("ui.home", "ui.recents")
+
 fun RecordedStep.isGap(): Boolean = action.type == RECORDING_GAP_ACTION
 
 fun RecordedStep.gapEvent(): String? =

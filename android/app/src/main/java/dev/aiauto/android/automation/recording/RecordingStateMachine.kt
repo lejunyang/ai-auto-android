@@ -195,7 +195,7 @@ class RecordingStateMachine(
     }
 
     private fun RecordedAction.defaultWaitAfter(): RecordedPredicate? =
-        if (type == "ui.wait" || type == RECORDING_GAP_ACTION) null else stableWait()
+        if (type == "ui.wait" || type == RECORDING_GAP_ACTION || type in TARGET_LEAVING_ACTIONS) null else stableWait()
 
     private fun stableWait(): RecordedPredicate = RecordedPredicate(
         kind = "uiStable",

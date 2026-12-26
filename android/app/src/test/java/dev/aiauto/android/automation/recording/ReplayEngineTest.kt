@@ -273,6 +273,85 @@ class ReplayEngineTest {
     }
 
     @Test
+    fun `leaving the target app as the last step completes for new and saved scripts`() {
+        val savedWait = RecordedPredicate("uiStable", "stable", stableDurationMs = 300, timeoutMs = 5_000)
+        for (type in listOf("ui.home", "ui.recents")) for (wait in listOf(null, savedWait)) for (id in listOf(null, 0)) {
+            val gateway = FakeGateway(
+                snapshots = mutableListOf(success(node()), success(node()), success(node(packageName = "com.launcher"))),
+                displayId = id,
+            )
+            val action = RecordedAction(type, JsonObject(emptyMap()))
+            val step = script(action).steps.single().copy(waitAfter = wait)
+            val report = engine(gateway).replay(script(action).copy(steps = listOf(step)))
+            assertTrue(report.toString(), report.succeeded)
+            assertEquals(listOf(action), gateway.executed)
+            assertEquals(1, report.steps.single().attempts)
+            // 只等到应用离开前台为止，不再空等 5 秒。
+            assertEquals(listOf(100L), (engineTime as FakeTime).sleeps)
+        }
+    }
+
+    @Test
+    fun `a step after leaving is never submitted to the outgoing app and names the cause`() {
+        val click = script(clickAction(node())).steps.single()
+        val packageWait = click.copy(action = RecordedAction("ui.wait", buildJsonObject {
+            put("kind", JsonPrimitive("package"))
+            put("operator", JsonPrimitive("equals"))
+            put("expected", JsonPrimitive("com.example"))
+        }))
+        for (next in listOf(click, packageWait)) {
+            val home = click.copy(id = "home", action = RecordedAction("ui.home", JsonObject(emptyMap())))
+            val gateway = FakeGateway(
+                // 桌面出现前目标应用仍可读，此时提交点击会落在正在退出的界面上。
+                snapshots = (List(4) { success(node()) } + List(80) { success(node(packageName = "com.launcher")) })
+                    .toMutableList(),
+                executions = MutableList(2) { success(ActionExecution(route = ActionRoute.GLOBAL_ACTION)) },
+            )
+            val report = engine(gateway).replay(
+                script(click.action).copy(steps = listOf(click.copy(id = "off", enabled = false), home, next)),
+            )
+            assertFalse(report.succeeded)
+            assertEquals(listOf(home.action), gateway.executed)
+            val failed = report.steps.last()
+            assertEquals("step", failed.stepId)
+            assertEquals("TARGET_APP_LEFT", failed.errorCode)
+            assertTrue(failed.message, "Step 2 (ui.home)" in failed.message.orEmpty())
+        }
+    }
+
+    @Test
+    fun `steps continue when the target app returns after leaving`() {
+        val click = script(clickAction(node())).steps.single()
+        val recents = click.copy(id = "recents", action = RecordedAction("ui.recents", JsonObject(emptyMap())))
+        val gateway = FakeGateway(
+            snapshots = (
+                listOf(success(node())) + List(5) { success(node(packageName = "com.launcher")) } + success(node())
+                ).toMutableList(),
+            executions = mutableListOf(
+                success(ActionExecution(route = ActionRoute.GLOBAL_ACTION)),
+                AccessibilityResult.Failure(AccessibilityErrorCode.GESTURE_FAILED, "rejected"),
+            ),
+        )
+        val report = engine(gateway).replay(script(click.action).copy(steps = listOf(recents, click)))
+        assertEquals(listOf(recents.action, click.action), gateway.executed)
+        // 应用已经回来，之后的失败与离开无关，保留原错误。
+        assertEquals("GESTURE_FAILED", report.steps.last().errorCode)
+    }
+
+    @Test
+    fun `an explicit condition after leaving is still verified`() {
+        val home = RecordedAction("ui.home", JsonObject(emptyMap()))
+        val step = script(home).steps.single().copy(
+            waitAfter = RecordedPredicate("package", "equals", expected = JsonPrimitive("com.other"), timeoutMs = 300),
+        )
+        val gateway = FakeGateway(MutableList(20) { success(node()) })
+        val failed = engine(gateway).replay(script(home).copy(steps = listOf(step))).steps.single()
+        assertEquals("CONDITION_TIMEOUT", failed.errorCode)
+        assertEquals(ActionRoute.NODE_ACTION.name, failed.route)
+        assertEquals(1, gateway.executed.size)
+    }
+
+    @Test
     fun `a system action marker names the action and blocks replay until it is disabled`() {
         val first = script(clickAction(node())).steps.single()
         val marker = RecordedStep("marker", action = RecordedAction("recording.gap", buildJsonObject {

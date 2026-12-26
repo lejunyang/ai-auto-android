@@ -380,12 +380,14 @@ class ReplayEngine(
         } ?: true
 
         try {
-            for (step in script.steps) {
+            // 上一个执行的步骤若离开了目标应用，记下它，后一步失败时才能说清原因。
+            var leavingStep: Int? = null
+            for ((index, step) in script.steps.withIndex()) {
                 if (!step.enabled) {
                     results += skipped(step)
                     continue
                 }
-                val result = replayStep(
+                val replayed = replayStep(
                     step = step,
                     environment = script.environment,
                     targetPackages = targetPackages,
@@ -393,6 +395,8 @@ class ReplayEngine(
                     visualRun = visualRun,
                     visualRunReady = visualRunReady,
                 )
+                val result = leavingStep?.let { explainMissingTarget(replayed, it, script, targetPackages) } ?: replayed
+                leavingStep = index.takeIf { step.action.type in TARGET_LEAVING_ACTIONS }
                 results += result
                 if (result.status == ReplayStepStatus.FAILED) {
                     requiresIntervention = step.failurePolicy == "requestIntervention"
@@ -615,7 +619,13 @@ class ReplayEngine(
                         route = execution.value.route.name,
                         matchScore = execution.value.matchScore,
                     )
-                    val predicate = step.waitAfter ?: return submitted
+                    val leaving = step.action.type in TARGET_LEAVING_ACTIONS
+                    // 旧脚本给离开动作也录了默认的稳定等待，它在目标应用之外永远不成立，这里不采用。
+                    val predicate = step.waitAfter?.takeUnless { leaving && it.kind == "uiStable" }
+                    if (predicate == null) {
+                        if (leaving) awaitDeparture(root.packageName, targetPackages)
+                        return submitted
+                    }
                     // 动作已经提交，后置验证失败时只保留回执，不能再发一次。
                     return when (val waited = waiter.await(predicate, targetPackages)) {
                         is AccessibilityResult.Failure -> submitted.copy(
@@ -680,6 +690,39 @@ class ReplayEngine(
             if (remaining <= 0) return snapshot
             time.sleep(minOf(100L, remaining))
         }
+    }
+
+    /**
+     * 系统接受离开动作后，原应用还会短暂留在前台。等它离开再继续，避免后一步提交到正在退出的界面。
+     * 目标本身就是桌面时不会离开，最多等 2 秒，之后仍由后一步自己的前台检查把关。
+     */
+    private fun awaitDeparture(from: String?, packages: Set<String>) {
+        val deadline = time.nowMs() + TRANSITION_TIMEOUT_MS
+        while (true) {
+            val snapshot = gateway.snapshotForReplay(packages)
+            if (snapshot !is AccessibilityResult.Success || snapshot.value.packageName != from) return
+            val remaining = deadline - time.nowMs()
+            if (remaining <= 0) return
+            time.sleep(minOf(100L, remaining))
+        }
+    }
+
+    /** 离开后的下一步没有提交，且目标应用仍不在前台时，用离开的步骤解释失败；其他失败保留原错误。 */
+    private fun explainMissingTarget(
+        result: ReplayStepResult,
+        leavingStep: Int,
+        script: AutomationScript,
+        packages: Set<String>,
+    ): ReplayStepResult? {
+        if (result.route != null || result.errorCode !in MISSING_TARGET_CODES) return null
+        val snapshot = gateway.snapshotForReplay(packages) as? AccessibilityResult.Failure ?: return null
+        if (!snapshot.isWindowTransition()) return null
+        val type = script.steps[leavingStep].action.type
+        return result.copy(
+            errorCode = "TARGET_APP_LEFT",
+            message = "Step ${leavingStep + 1} ($type) left the target app and it did not return to the foreground. " +
+                "Disable that step or make it the last one",
+        )
     }
 
     private fun resolveSecret(
@@ -753,6 +796,13 @@ class ReplayEngine(
             "ui.scroll",
         )
         const val TRANSITION_TIMEOUT_MS = 2_000L
+
+        /** 目标应用不在前台时，未提交的动作和等待可能返回的错误。 */
+        val MISSING_TARGET_CODES = setOf(
+            AccessibilityErrorCode.PACKAGE_NOT_ALLOWED.name,
+            AccessibilityErrorCode.WINDOW_UNAVAILABLE.name,
+            "CONDITION_TIMEOUT",
+        )
     }
 }
 
