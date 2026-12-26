@@ -113,6 +113,8 @@ class AccessibilityActionRouter(
     private val sleeper: (Long) -> Unit = { millis ->
         runCatching { Thread.sleep(millis) }
     },
+    // 手势“失败”可能是派发后被取消。定屏与回放不再按录制坐标补点一次，避免重复触发控件。
+    private val singleTap: Boolean = backend.displayId != null,
 ) {
     fun execute(command: AccessibilityCommand): AccessibilityResult<ActionExecution> {
         // 平台全局接口无法指定显示。先拒绝，避免查询节点、聚焦输入或写入剪贴板。
@@ -231,8 +233,7 @@ class AccessibilityActionRouter(
                         AccessibilityEvent.TYPE_VIEW_CLICKED to 1,
                     ),
                 )
-                // 定向手势已派发时不在其它坐标重试，平台取消或超时必须交还调用者。
-                if (nodeGesture is AccessibilityResult.Success || backend.displayId != null) {
+                if (nodeGesture is AccessibilityResult.Success || singleTap) {
                     return nodeGesture
                 }
             }
@@ -283,7 +284,7 @@ class AccessibilityActionRouter(
                         AccessibilityEvent.TYPE_VIEW_LONG_CLICKED to 1,
                     ),
                 )
-                if (nodeGesture is AccessibilityResult.Success || backend.displayId != null) {
+                if (nodeGesture is AccessibilityResult.Success || singleTap) {
                     return nodeGesture
                 }
             }

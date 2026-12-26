@@ -60,7 +60,23 @@ class ReplayEngineTest {
                 verify(exactly = 1) { AccessibilityRuntime.executeOnDisplay(any(), id) }
                 verify(exactly = 0) { AccessibilityRuntime.snapshot(any()) }
                 verify(exactly = 0) { AccessibilityRuntime.execute(any(), any()) }
+                verify(exactly = 0) { AccessibilityRuntime.executeReplay(any()) }
             }
+        }
+    }
+
+    @Test
+    fun `default gateway replays through the single tap route on the active window`() {
+        mockkObject(AccessibilityRuntime) {
+            every { AccessibilityRuntime.snapshot(any()) } returns success(node())
+            every { AccessibilityRuntime.hasPendingAction() } returns false
+            every { AccessibilityRuntime.executeReplay(any()) } returns
+                success(ActionExecution(route = ActionRoute.NODE_ACTION))
+            val engine = ReplayEngine(AndroidReplayGateway(), secretResolver(null), time = FakeTime())
+            assertTrue(engine.replay(script(clickAction(node()))).succeeded)
+            verify(exactly = 1) { AccessibilityRuntime.executeReplay(any()) }
+            verify(exactly = 0) { AccessibilityRuntime.execute(any(), any()) }
+            verify(exactly = 0) { AccessibilityRuntime.executeOnDisplay(any(), any()) }
         }
     }
 
@@ -87,76 +103,129 @@ class ReplayEngineTest {
     }
 
     @Test
-    fun `between committed clicks wait for a new allowed package and selector on the same display`() {
+    fun `between committed clicks wait for a new allowed package and selector`() {
         val first = script(clickAction(node())).steps.single()
         val next = node(resourceId = "com.other:id/next", packageName = "com.other")
         val ok = success(ActionExecution(route = ActionRoute.NODE_ACTION))
-        val gateway = FakeGateway(
-            mutableListOf(
-                success(node()),
-                AccessibilityResult.Failure(AccessibilityErrorCode.WINDOW_UNAVAILABLE, "between windows"),
-                success(node(packageName = "com.system")),
-                success(node()),
-                success(next.copy(resourceId = "com.other:id/old", className = "android.widget.FrameLayout")),
-                success(next),
-            ),
-            mutableListOf(ok, ok),
-            displayId = 7,
-        )
-        val report = engine(gateway).replay(
-            script(first.action).copy(
-                targetPackages = listOf("com.example", "com.other"),
-                steps = listOf(first, first.copy(id = "next", action = clickAction(next))),
-            ),
-        )
-        assertTrue(report.toString(), report.succeeded)
-        assertEquals(listOf(first.action, clickAction(next)), gateway.executed)
-        assertEquals(listOf(1, 1), report.steps.map { it.attempts })
+        for (id in listOf(null, 7)) {
+            val gateway = FakeGateway(
+                mutableListOf(
+                    success(node()),
+                    AccessibilityResult.Failure(AccessibilityErrorCode.WINDOW_UNAVAILABLE, "between windows"),
+                    success(node(packageName = "com.system")),
+                    success(node()),
+                    success(next.copy(resourceId = "com.other:id/old", className = "android.widget.FrameLayout")),
+                    success(next),
+                ),
+                mutableListOf(ok, ok),
+                displayId = id,
+            )
+            val report = engine(gateway).replay(
+                script(first.action).copy(
+                    targetPackages = listOf("com.example", "com.other"),
+                    steps = listOf(first, first.copy(id = "next", action = clickAction(next))),
+                ),
+            )
+            assertTrue(report.toString(), report.succeeded)
+            assertEquals(listOf(first.action, clickAction(next)), gateway.executed)
+            assertEquals(listOf(1, 1), report.steps.map { it.attempts })
+        }
     }
 
     @Test
-    fun `next display action waits for outstanding touch attribution without executing twice`() {
+    fun `next action waits for outstanding touch attribution without executing twice`() {
         val ok = success(ActionExecution(route = ActionRoute.NODE_ACTION))
-        val gateway = FakeGateway(
-            MutableList(4) { success(node()) },
-            mutableListOf(ok, ok),
-            displayId = 4,
-        )
-        val source = script(clickAction(node()))
-        gateway.pendingChecksAfterClick = 2
-        val report = engine(gateway).replay(source.copy(steps = source.steps + source.steps.single().copy(id = "next")))
-        assertTrue(report.succeeded)
-        assertEquals(2, gateway.executed.size)
-        assertEquals(listOf(100L, 100L), (engineTime as FakeTime).sleeps)
+        for (id in listOf(null, 4)) {
+            val gateway = FakeGateway(
+                MutableList(4) { success(node()) },
+                mutableListOf(ok, ok),
+                displayId = id,
+            )
+            val source = script(clickAction(node()))
+            gateway.pendingChecksAfterClick = 2
+            val report = engine(gateway)
+                .replay(source.copy(steps = source.steps + source.steps.single().copy(id = "next")))
+            assertTrue(report.toString(), report.succeeded)
+            assertEquals(2, gateway.executed.size)
+            assertEquals(listOf(100L, 100L), (engineTime as FakeTime).sleeps)
+        }
     }
 
     @Test
-    fun `explicit postcondition timeout cannot resubmit a successful click`() {
+    fun `postcondition timeout cannot resubmit a successful click`() {
         val source = script(clickAction(node()), RetryPolicy(5))
         val check = RecordedPredicate("package", "equals", expected = JsonPrimitive("other"), timeoutMs = 0)
-        val gateway = FakeGateway(MutableList(10) { success(node()) }, displayId = 0)
-        val report = engine(gateway).replay(source.copy(steps = listOf(source.steps.single().copy(waitAfter = check))))
-        assertEquals(1, gateway.executed.size)
-        assertEquals("CONDITION_TIMEOUT", report.steps.single().errorCode)
-        assertEquals(ActionRoute.NODE_ACTION.name, report.steps.single().route)
-        assertEquals(1, report.steps.single().attempts)
+        for (id in listOf(null, 0)) {
+            val gateway = FakeGateway(MutableList(10) { success(node()) }, displayId = id)
+            val report = engine(gateway)
+                .replay(source.copy(steps = listOf(source.steps.single().copy(waitAfter = check))))
+            assertEquals(1, gateway.executed.size)
+            assertEquals("CONDITION_TIMEOUT", report.steps.single().errorCode)
+            assertEquals(ActionRoute.NODE_ACTION.name, report.steps.single().route)
+            assertEquals(1, report.steps.single().attempts)
+        }
     }
 
     @Test
-    fun `explicit waits tolerate missing windows but never mistake display loss or lock for absent node`() {
+    fun `an action handed to the platform is never submitted again after failure`() {
+        // 平台拒绝、超时或取消都无法证明控件没有收到动作，重试次数再大也只能提交一次。
+        val unknown = listOf(
+            AccessibilityErrorCode.ACTION_FAILED,
+            AccessibilityErrorCode.GESTURE_FAILED,
+            AccessibilityErrorCode.GLOBAL_ACTION_FAILED,
+        )
+        for (id in listOf(null, 0)) for (code in unknown) {
+            val gateway = FakeGateway(
+                MutableList(10) { success(node()) },
+                mutableListOf(
+                    AccessibilityResult.Failure(code, "unknown outcome", retryable = true),
+                    success(ActionExecution(route = ActionRoute.NODE_ACTION)),
+                ),
+                displayId = id,
+            )
+            val report = engine(gateway).replay(script(clickAction(node()), RetryPolicy(5)))
+            assertFalse(report.succeeded)
+            assertEquals(code.name, report.steps.single().errorCode)
+            assertEquals(1, report.steps.single().attempts)
+            assertEquals(1, gateway.executed.size)
+        }
+    }
+
+    @Test
+    fun `a target lost before submission is observed again within the attempt limit`() {
+        val lost = AccessibilityResult.Failure(AccessibilityErrorCode.SELECTOR_NOT_FOUND, "moved", retryable = true)
+        val ok = success(ActionExecution(route = ActionRoute.NODE_ACTION))
+        for (id in listOf(null, 0)) {
+            val recovered = FakeGateway(MutableList(2) { success(node()) }, mutableListOf(lost, ok), displayId = id)
+            val report = engine(recovered).replay(script(clickAction(node()), RetryPolicy(2, backoffMs = 50)))
+            assertTrue(report.toString(), report.succeeded)
+            assertEquals(2, report.steps.single().attempts)
+            assertEquals(listOf(50L), (engineTime as FakeTime).sleeps)
+
+            val limited = FakeGateway(MutableList(9) { success(node()) }, mutableListOf(lost, lost, ok), displayId = id)
+            val failed = engine(limited).replay(script(clickAction(node()), RetryPolicy(2, backoffMs = 50)))
+            assertEquals("SELECTOR_NOT_FOUND", failed.steps.single().errorCode)
+            assertEquals(2, failed.steps.single().attempts)
+        }
+    }
+
+    @Test
+    fun `waits tolerate missing windows but never mistake display loss or lock for absent node`() {
         val action = RecordedAction("ui.assert", buildJsonObject {
             put("kind", JsonPrimitive("node"))
             put("operator", JsonPrimitive("notExists"))
             put("target", clickAction(node()).params.getValue("target"))
         })
-        for (code in listOf(AccessibilityErrorCode.DISPLAY_NOT_FOUND, AccessibilityErrorCode.DEVICE_LOCKED)) {
+        for (id in listOf(null, 4)) for (
+            code in listOf(AccessibilityErrorCode.DISPLAY_NOT_FOUND, AccessibilityErrorCode.DEVICE_LOCKED)
+        ) {
             val gateway = FakeGateway(
                 mutableListOf(
                     AccessibilityResult.Failure(AccessibilityErrorCode.WINDOW_UNAVAILABLE, "transition"),
                     AccessibilityResult.Failure(code, "stop"),
                     success(node()),
                 ),
-                displayId = 4,
+                displayId = id,
             )
             val source = script(action)
             val report = engine(gateway).replay(
@@ -170,16 +239,19 @@ class ReplayEngineTest {
     }
 
     @Test
-    fun `explicit precondition stops before click and missing windows have bounded retries`() {
+    fun `precondition stops before click and missing windows have bounded retries`() {
         val source = script(clickAction(node()))
         val condition = RecordedPredicate("package", "equals", expected = JsonPrimitive("other"), timeoutMs = 0)
-        val gateway = FakeGateway(mutableListOf(success(node())), displayId = 4)
-        val report = engine(gateway).replay(source.copy(steps = listOf(source.steps.single().copy(waitBefore = condition))))
-        assertTrue(gateway.executed.isEmpty())
-        assertEquals("CONDITION_TIMEOUT", report.steps.single().errorCode)
-        val empty = engine(gateway).replay(source)
-        assertEquals("WINDOW_UNAVAILABLE", empty.steps.single().errorCode)
-        assertTrue((engineTime as FakeTime).sleeps.sum() in 100L..3000L)
+        for (id in listOf(null, 4)) {
+            val gateway = FakeGateway(mutableListOf(success(node())), displayId = id)
+            val report = engine(gateway)
+                .replay(source.copy(steps = listOf(source.steps.single().copy(waitBefore = condition))))
+            assertTrue(gateway.executed.isEmpty())
+            assertEquals("CONDITION_TIMEOUT", report.steps.single().errorCode)
+            val empty = engine(gateway).replay(source)
+            assertEquals("WINDOW_UNAVAILABLE", empty.steps.single().errorCode)
+            assertTrue((engineTime as FakeTime).sleeps.sum() in 100L..3000L)
+        }
     }
 
     @Test
@@ -211,34 +283,6 @@ class ReplayEngineTest {
         assertFalse(report.succeeded)
         assertEquals("SELECTOR_AMBIGUOUS", report.steps.single().errorCode)
         assertTrue(gateway.executed.isEmpty())
-    }
-
-    @Test
-    fun `retryable action succeeds on the configured second attempt`() {
-        val gateway = FakeGateway(
-            snapshots = mutableListOf(success(node()), success(node())),
-            executions = mutableListOf(
-                AccessibilityResult.Failure(
-                    code = AccessibilityErrorCode.ACTION_FAILED,
-                    message = "first attempt failed",
-                    retryable = true,
-                ),
-                success(ActionExecution(route = ActionRoute.GLOBAL_ACTION)),
-            ),
-        )
-        val engine = engine(gateway)
-        val action = RecordedAction("ui.back", JsonObject(emptyMap()))
-
-        val report = engine.replay(
-            script(
-                action = action,
-                retry = RetryPolicy(maxAttempts = 2, backoffMs = 50),
-            ),
-        )
-
-        assertTrue(report.succeeded)
-        assertEquals(2, report.steps.single().attempts)
-        assertEquals(listOf(50L), (engineTime as FakeTime).sleeps)
     }
 
     @Test
@@ -378,7 +422,7 @@ class ReplayEngineTest {
     @Test
     fun `multi target action rejects an active package outside the script BitsUT`() {
         val gateway = FakeGateway(
-            snapshots = mutableListOf(success(node(packageName = "com.other"))),
+            snapshots = MutableList(30) { success(node(packageName = "com.other")) },
         )
         val engine = engine(gateway)
 
@@ -397,7 +441,7 @@ class ReplayEngineTest {
     @Test
     fun `multi target wait rejects an active package outside the script BitsUT`() {
         val gateway = FakeGateway(
-            snapshots = mutableListOf(success(node(packageName = "com.other"))),
+            snapshots = MutableList(30) { success(node(packageName = "com.other")) },
         )
         val engine = engine(gateway)
         val action = RecordedAction(

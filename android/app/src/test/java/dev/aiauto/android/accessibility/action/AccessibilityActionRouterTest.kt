@@ -62,6 +62,19 @@ class AccessibilityActionRouterTest {
     }
 
     @Test
+    fun `replay taps once while the plain default route still falls back to coordinates`() {
+        val target = selectorTarget().copy(normalizedScreenPoint = NormalizedPoint(0.1, 0.2))
+        for (command in listOf(AccessibilityCommand.Click(target), AccessibilityCommand.LongClick(target))) {
+            for ((single, taps) in listOf(true to 1, false to 2)) {
+                val backend = FakeActionBackend()
+                backend.gestureResults.addAll(listOf(false, true))
+                AccessibilityActionRouter(backend, SelectorMatcher(), singleTap = single).execute(command)
+                assertEquals(taps, backend.dispatchedGestures.size)
+            }
+        }
+    }
+
+    @Test
     fun `virtual display rejects device wide effects before lookup`() {
         val backend = FakeActionBackend(displayId = 4)
         val router = router(backend)

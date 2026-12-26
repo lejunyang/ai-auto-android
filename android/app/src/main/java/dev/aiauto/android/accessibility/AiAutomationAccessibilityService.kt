@@ -35,6 +35,7 @@ class AiAutomationAccessibilityService :
     private lateinit var settingsRepository: AccessibilitySettingsRepository
     private lateinit var backend: AndroidAccessibilityBackend
     private lateinit var actionRouter: AccessibilityActionRouter
+    private lateinit var replayRouter: AccessibilityActionRouter
     private lateinit var screenshotExecutor: ExecutorService
     private lateinit var userTouchMonitor: UserTouchMonitor
 
@@ -63,6 +64,7 @@ class AiAutomationAccessibilityService :
             backend = backend,
             selectorMatcher = SelectorMatcher(),
         )
+        replayRouter = AccessibilityActionRouter(backend, SelectorMatcher(), singleTap = true)
         screenshotExecutor = Executors.newSingleThreadExecutor { task ->
             Thread(task, "accessibility-screenshot").apply {
                 isDaemon = true
@@ -157,6 +159,10 @@ class AiAutomationAccessibilityService :
         }
         return actionRouter.execute(command)
     }
+
+    /** 默认回放仍作用于活动窗口，但一次调用最多派发一次点按。 */
+    internal fun executeReplay(command: AccessibilityCommand): AccessibilityResult<ActionExecution> =
+        replayRouter.execute(command)
 
     /** 每次显式请求独占不可变的目标，避免并发请求和本地回放互相改变显示。 */
     internal fun executeOnDisplay(
@@ -338,6 +344,10 @@ object AccessibilityRuntime {
         expectedPackage: String? = null,
     ): AccessibilityResult<ActionExecution> =
         service?.execute(command, expectedPackage) ?: serviceDisabled()
+
+    /** 默认回放专用入口，不在手势失败后换坐标补点。 */
+    fun executeReplay(command: AccessibilityCommand): AccessibilityResult<ActionExecution> =
+        service?.executeReplay(command) ?: serviceDisabled()
 
     /** 指定显示的请求不能降级到默认执行器。 */
     fun executeOnDisplay(
