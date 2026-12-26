@@ -117,6 +117,7 @@ jobs:
           scripts/workflow-portability.test.mjs
           scripts/toolchain-environment.test.mjs
           scripts/emulator/runner.test.mjs
+          scripts/emulator/provision-bridge.test.mjs
           scripts/native-fixture-matrix/run.test.mjs
 
   protocol:

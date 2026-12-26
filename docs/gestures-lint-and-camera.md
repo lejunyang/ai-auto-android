@@ -6,7 +6,7 @@
 >
 > - 中文输入、元素级长按/滚动和多指手势已有实现，分别见[输入记录](mcp-text-input-and-webcam.md)、`internal/mcpserver/bridge_action.go` 与[动作面追踪](action-surface-tasks.md)。直连 ASCII 限制和多指需 Bridge 的边界仍保留。
 > - §4 的 videofile “换码成立”仅适用于启动前确定的码序列；[后续覆盖实验](camera-channels-and-text-input.md)已证明不能换成运行时才产生的 payload。Windows DirectShow 虚拟相机也被后续实验否定，见[摄像头结论](camera-virtual-stacks.md)。
-> - `provision-bridge.mjs` 保留早期“桌面桥/无障碍执行”等 UI 查找文案，当前页面已改为“连接电脑/允许操作的应用”。本轮未运行设备，不把此记录的成功外推为脚本当前仍可用。
+> - `provision-bridge.mjs` 曾因界面改版停在 disclosure 阶段，已于 2026-12-26 适配当前界面并重新实测；§3 记录的是旧界面流程，当前用法见[桥侧预置脚本](emulator-ui-automation.md#9-桥侧预置脚本当前用法2026-12-26-实测)。
 >
 > 逐条核查依据见[审计进度](../.trae/specs/docs-stale-audit/progress.md)。
 
@@ -144,6 +144,8 @@ CLI 与 MCP 只表达意图（按多久、朝哪个方向滚）。
 ## 3. 桥侧预置脚本
 
 `scripts/emulator/provision-bridge.mjs`，把上一轮十几分钟的手工点击固化为三阶段。
+
+> 本节描述旧界面。现在不再填包名、勾同意或由调用方读码：脚本改为打开应用开关，并自行完成配对。
 
 ### 3.1 授权边界
 
@@ -294,9 +296,9 @@ t≈ 6s  THREE    t≈14s  ONE      t≈22s  TWO
 .\bin\aactl.exe action long-press --device emulator-5554 --x 160 --y 300 --duration 800
 .\bin\aactl.exe action scroll --device emulator-5554 --direction down --amount 0.5
 
-# 预置（仅 emulator）
+# 预置（仅 emulator；App 不能把自身列为目标）
 node scripts/emulator/provision-bridge.mjs provision `
-  --device emulator-5554 --target-packages com.android.settings,dev.aiauto.android
+  --device emulator-5554 --target-packages com.android.settings
 
 # videofile 换码：先用 ffmpeg concat 把多张码图合成视频，再
 #   emulator -avd <name> -camera-back videofile:<path>

@@ -188,9 +188,9 @@ Android 从 14 起有官方 Virtual Camera（`VirtualDeviceManager`）。
 ## 5. 复现方式
 
 ```powershell
-# 预置并配对（详见 provision-bridge.mjs）
+# 预置并配对（详见 emulator-ui-automation.md §9；App 不能把自身列为目标）
 node scripts/emulator/provision-bridge.mjs provision `
-  --device emulator-5554 --target-packages dev.aiauto.fixture,dev.aiauto.android
+  --device emulator-5554 --target-packages dev.aiauto.fixture
 
 # 写中文
 .\bin\aactl.exe bridge set-text --device emulator-5554 `

@@ -5,6 +5,7 @@
 > 本文为历史实测/评审记录，以下正文保留当时结论；本次仅核查仓库与后续证据，未操作设备。
 >
 > - “自动预置零命中、test-control 只有 README”已不适用：N32 core/debug 实现、`scripts/emulator/provision-bridge.mjs` 和 N47 授权 provider 均已存在。N47 endpoint 设备闭环仍阻塞，不能据此声称整套矩阵通过。
+> - 桥侧预置脚本已在 2026-12-26 适配当前界面并在 API 35 模拟器上重新实测，用法与边界见 [§9](#9-桥侧预置脚本当前用法2026-12-26-实测)。
 > - 录屏、前台包与应用清单均已有 CLI/MCP 入口，见 `internal/adb/observe_extra.go` 的 `RecordScreen` / `Foreground` / `InstalledApps` 和[后续观察记录](observe-capability-extension.md)。
 > - 等待/断言已有 `check wait|assert` 与 `android_wait` / `android_assert`；长按/滚动已有直连出口，元素级动作还可走 Bridge，见[判据记录](interface-predicates-and-bridge.md)及[手势记录](gestures-lint-and-camera.md)。
 > - Unicode 输入已有 CLI `bridge set-text` 与 MCP `android_bridge_set_text`；直连 ASCII 约束仍保留。多指手势已由动作面规格提供 schema、router/backend 和设备派发证据，见[动作面追踪](action-surface-tasks.md)。
@@ -333,3 +334,35 @@ adb -s emulator-5554 shell dumpsys activity activities | Select-String topResume
 
 读 UI 层级时注意：**PowerShell 内联 `python -c` 会吞掉引号**，需要引号的探针一律写成
 `.py` 文件再执行。本次因此失败两次。
+
+## 9. 桥侧预置脚本当前用法（2026-12-26 实测）
+
+`scripts/emulator/provision-bridge.mjs` 在一次性模拟器上依次完成：开启无障碍服务、在 App 里打开
+目标应用的开关、开启桌面桥并配对。运行前先安装 App 调试包与目标应用，并用 `make build` 生成 `bin/aactl`。
+
+```powershell
+node scripts/emulator/provision-bridge.mjs provision --device emulator-5554 --target-packages dev.aiauto.fixture
+```
+
+- `--target-packages` 用逗号分隔多个包名，缺省为 `com.android.settings`。目标必须已安装且有启动入口；
+  App 的应用列表不含自身，传 `dev.aiauto.android` 会直接报错。
+- `--aactl` 与 `--adb` 可指定可执行文件。`adb` 依次取 `--adb`、`AACTL_ADB_PATH`、
+  `ANDROID_HOME` / `ANDROID_SDK_ROOT` 下的 platform-tools、`PATH`；取到明确路径时也交给 `aactl` 使用。
+- 只开启无障碍服务时，把 `provision` 换成 `accessibility`。
+
+行为与边界：
+
+- 只接受 `emulator-` 前缀的 serial，并用 `run-as` 确认装的是调试包；真机授权仍须由用户完成。
+- App 没有单独的同意按钮，打开应用开关即视为已阅读披露并立即保存。脚本只补齐缺少的应用，
+  不关闭已有开关；开关在 UI 层级里不报告选中状态，因此点击前后都以 App 已保存的配置为准。
+- 每次都重新开启桌面桥取新码，已有的桌面会话会断开。配对码经 stdin 交给 `aactl`，不进入参数和报告，
+  含码的界面层级读完即从设备删除。会话最长 15 分钟，过期后重跑脚本。
+- 脚本不使用 `am force-stop`：它会让系统关掉 App 的无障碍服务。被别处 force-stop 之后重跑脚本即可恢复。
+- 输出为 JSON；任一阶段失败时退出码为 1，并给出原因和现场可见文字（六位数字已遮蔽）。
+
+界面文案从 `android/app/src/main/res/values` 读取，`provision-bridge.test.mjs` 在 CI 里检查这些文案仍被
+对应界面引用；界面改版移走它们时测试会失败。测试不覆盖页面结构变化，改动相关页面后仍需在模拟器上重跑。
+
+实测环境为 AVD `osdk-test-35`（API 35 / x86_64）与当前源码构建的调试包。以下场景均已通过：清空 App 数据后首次预置、
+已连接时重跑、`force-stop` 之后用两个目标重跑、1080×2400（420 dpi）分辨率。配对后 `bridge snapshot` 能读到
+`dev.aiauto.fixture` 的界面，`bridge set-text` 能写入中文。其他 API 级别未验证。
