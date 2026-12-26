@@ -14,6 +14,7 @@ import (
 
 	"github.com/lejunyang/ai-auto-android/internal/adb"
 	"github.com/lejunyang/ai-auto-android/internal/apperr"
+	"github.com/lejunyang/ai-auto-android/internal/process"
 	"github.com/lejunyang/ai-auto-android/internal/visual"
 )
 
@@ -48,6 +49,49 @@ func TestServiceOpenStoresSessionWithoutReturningToken(t *testing.T) {
 	}
 	if len(forwarder.removed) != 0 {
 		t.Fatalf("forward removed after success: %#v", forwarder.removed)
+	}
+}
+
+// rebootedADB 模拟设备重启后的 ADB：旧转发已消失，新转发可以正常建立。
+type rebootedADB struct{ calls []string }
+
+func (e *rebootedADB) Run(_ context.Context, _ string, args []string, _ process.Options) (process.Result, error) {
+	command := strings.Join(args, " ")
+	e.calls = append(e.calls, command)
+	switch {
+	case strings.Contains(command, "forward --remove tcp:41237"):
+		return process.Result{ExitCode: 1, Stderr: []byte("adb: error: listener 'tcp:41237' not found\n")}, errors.New("exit status 1")
+	case strings.Contains(command, "forward tcp:0"):
+		return process.Result{Stdout: []byte("41999\n")}, nil
+	default:
+		return process.Result{Stdout: []byte("List of devices attached\nSERIAL\tdevice usb:1-1\n")}, nil
+	}
+}
+
+// 回归：设备重启后本机仍留有旧会话，第一次 bridge open 就应成功，而不是报设备不可达。
+func TestServiceOpenReplacesStaleSessionAfterForwardDisappeared(t *testing.T) {
+	client := &fakeRPCClient{
+		hello: HelloResult{ServerVersion: "0.1.0", SelectedProtocolVersion: "1.0"},
+		opened: SessionOpenResult{
+			Token:           "random-token-value-that-is-longer-than-32-bytes",
+			ExpiresAt:       "2026-07-18T00:15:00Z",
+			ProtocolVersion: "1.0",
+		},
+		callErr: errors.New("connection refused"),
+	}
+	store := newMemoryStore()
+	stale := validSessionAt("2026-07-18T00:15:00Z")
+	stale.LocalPort = 41237
+	store.Save(stale)
+	executor := &rebootedADB{}
+	service := testService(adb.NewClient("/fake/adb", executor), client, store)
+
+	result, err := service.Open(context.Background(), "SERIAL", "123456")
+	if err != nil {
+		t.Fatalf("Open() error = %v; ADB calls = %v", err, executor.calls)
+	}
+	if result.LocalPort != 41999 || store.session.LocalPort != 41999 || store.session.Token != client.opened.Token {
+		t.Fatalf("result = %#v, stored port = %d", result, store.session.LocalPort)
 	}
 }
 
@@ -463,7 +507,7 @@ func TestServiceListRecordingsUsesStoredSessionAndEmptyParams(t *testing.T) {
 }
 
 func testService(
-	forwarder *fakeForwarder,
+	forwarder Forwarder,
 	client *fakeRPCClient,
 	store *memoryStore,
 ) *Service {

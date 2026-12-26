@@ -64,7 +64,10 @@ func (c *Client) Forward(ctx context.Context, serial string, remotePort int) (Fo
 	}, nil
 }
 
-// RemoveForward 仅移除明确设备上的指定本地端口转发。
+// RemoveForward 仅移除明确设备上的指定本地端口转发；转发本就不存在时视为已移除。
+//
+// 设备重启、重新插拔或 ADB 服务重启都会让转发自行消失，而本机仍记着旧会话。
+// 若把这种情况当作失败，重新配对会在清理旧会话时中断，用户看到的是误导性的“设备不可达”。
 func (c *Client) RemoveForward(ctx context.Context, serial string, localPort int) error {
 	if err := ValidateSerial(serial); err != nil {
 		return err
@@ -72,7 +75,7 @@ func (c *Client) RemoveForward(ctx context.Context, serial string, localPort int
 	if localPort < 1 || localPort > MaxTCPPort {
 		return invalidField("localPort", "must be between 1 and 65535")
 	}
-	_, err := c.run(
+	result, err := c.run(
 		ctx,
 		[]string{
 			"-s", serial,
@@ -82,7 +85,18 @@ func (c *Client) RemoveForward(ctx context.Context, serial string, localPort int
 		},
 		process.Options{},
 	)
+	if err != nil && forwardAlreadyGone(result, localPort) {
+		return nil
+	}
 	return err
+}
+
+// forwardAlreadyGone 只认 ADB 对同一端口给出的“监听不存在”诊断；设备不存在、其他端口或输出被截断都不算。
+func forwardAlreadyGone(result process.Result, localPort int) bool {
+	return !result.OutputTruncated && strings.HasSuffix(
+		strings.TrimSpace(string(result.Stderr)),
+		fmt.Sprintf("error: listener 'tcp:%d' not found", localPort),
+	)
 }
 
 func validateForward(
