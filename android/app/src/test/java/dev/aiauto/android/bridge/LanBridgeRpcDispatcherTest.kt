@@ -15,7 +15,10 @@ import java.util.concurrent.atomic.AtomicInteger
 
 import dev.aiauto.android.bridge.lan.LanSessionToken
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -177,6 +180,33 @@ class LanBridgeRpcDispatcherTest {
         assertFalse(response.toString().contains("OV7XA1pDgpzb3v7JGVz8Piza267wb_CIK3JUKuwIFHA"))
     }
 
+    // LAN 未经电脑端的 displayd 归属检查，不能凭已认证的 token 直接对其它显示下发动作。
+    @Test
+    fun `lan checks authentication and capability before dispatching explicit primary only`() {
+        fun params(id: JsonElement) = buildJsonObject {
+            put("displayId", id)
+            put("idempotencyKey", UUID.randomUUID().toString())
+            put("action", Json.parseToJsonElement("""{"type":"ui.tap","params":{"x":1,"y":2}}"""))
+        }
+        val primary = params(JsonPrimitive(0))
+        val virtual = params(JsonPrimitive(4))
+        fun dispatch(params: JsonObject) =
+            adapter.dispatch(request("action.execute", params)).response.decoded()
+        val unauthenticated = adapter.dispatch(request("action.execute", virtual, tokenValue = null))
+        assertEquals("AUTH_REQUIRED", unauthenticated.response.decoded().errorCode())
+        assertEquals("CAPABILITY_UNAVAILABLE", dispatch(primary).errorCode())
+        handler.advertised = listOf(BridgeCapability("action.execute.displayId", available = false))
+        assertEquals("CAPABILITY_UNAVAILABLE", dispatch(primary).errorCode())
+        handler.advertised = listOf(BridgeCapability("action.execute.displayId", available = true))
+        assertEquals("PERMISSION_DENIED", dispatch(virtual).errorCode())
+        assertEquals("INVALID_ARGUMENT", dispatch(params(JsonPrimitive("0"))).errorCode())
+        assertEquals("INVALID_ARGUMENT", dispatch(params(JsonNull)).errorCode())
+        assertEquals(0, handler.calls)
+        assertEquals("action.execute", dispatch(primary).result().string("method"))
+        assertEquals(primary, handler.lastParams)
+        assertEquals(1, handler.calls)
+    }
+
     private fun request(
         method: String,
         params: JsonObject = buildJsonObject {},
@@ -216,13 +246,17 @@ class LanBridgeRpcDispatcherTest {
         val maximumConcurrentCalls = AtomicInteger()
         val methods = mutableListOf<String>()
 
-        override fun capabilities(): List<BridgeCapability> = emptyList()
+        var advertised = emptyList<BridgeCapability>()
+        var lastParams: JsonObject? = null
+
+        override fun capabilities(): List<BridgeCapability> = advertised
 
         override fun handle(method: String, params: JsonObject): JsonObject {
             val active = concurrentCalls.incrementAndGet()
             maximumConcurrentCalls.accumulateAndGet(active, ::maxOf)
             try {
                 calls += 1
+                lastParams = params
                 methods += method
                 entered.countDown()
                 if (delayMillis > 0) Thread.sleep(delayMillis)

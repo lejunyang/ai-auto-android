@@ -18,6 +18,7 @@ import dev.aiauto.android.accessibility.model.AccessibilityResult
 import dev.aiauto.android.accessibility.model.ActionExecution
 import dev.aiauto.android.accessibility.model.ActionRoute
 import dev.aiauto.android.accessibility.model.NodeAction
+import dev.aiauto.android.accessibility.model.ScreenPoint
 import dev.aiauto.android.accessibility.model.UiNodeSnapshot
 import dev.aiauto.android.accessibility.model.UiWindowSnapshot
 import dev.aiauto.android.automation.recording.AndroidReplayGateway
@@ -49,6 +50,16 @@ interface AccessibilityBridgeGateway {
     fun transientMessages(toastsOnly: Boolean): AccessibilityResult<List<TransientMessage>>
 
     fun execute(command: AccessibilityCommand): AccessibilityResult<ActionExecution>
+
+    /** 显式主屏也要走定屏动作；旧网关必须拒绝，不能降级到活动窗口。 */
+    fun executeOnDisplay(
+        command: AccessibilityCommand,
+        displayId: Int,
+    ): AccessibilityResult<ActionExecution> =
+        AccessibilityResult.Failure(
+            code = AccessibilityErrorCode.ACTION_NOT_SUPPORTED,
+            message = "Display-specific actions are not supported by this gateway",
+        )
 
     /** 指定显示上白名单窗口的快照；默认不支持，测试替身无需实现。 */
     fun displayWindows(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> =
@@ -84,6 +95,11 @@ object RuntimeAccessibilityBridgeGateway : AccessibilityBridgeGateway {
     override fun execute(
         command: AccessibilityCommand,
     ): AccessibilityResult<ActionExecution> = AccessibilityRuntime.execute(command)
+
+    override fun executeOnDisplay(
+        command: AccessibilityCommand,
+        displayId: Int,
+    ): AccessibilityResult<ActionExecution> = AccessibilityRuntime.executeOnDisplay(command, displayId)
 
     override fun insertText(
         displayId: Int,
@@ -179,6 +195,12 @@ class AndroidBridgeMethods(
             ),
             BridgeCapability(
                 name = "action.execute",
+                available = accessibilityAvailable,
+                permission = if (accessibilityAvailable) "granted" else "denied",
+                reason = accessibilityReason,
+            ),
+            BridgeCapability(
+                name = ACTION_DISPLAY_CAPABILITY,
                 available = accessibilityAvailable,
                 permission = if (accessibilityAvailable) "granted" else "denied",
                 reason = accessibilityReason,
@@ -435,11 +457,7 @@ class AndroidBridgeMethods(
         if (params.containsKey("targetPackage")) {
             throw invalidArgument("targetPackage cannot be combined with displayId.")
         }
-        val displayId = (params["displayId"] as? JsonPrimitive)
-            ?.takeUnless(JsonPrimitive::isString)
-            ?.intOrNull
-            ?.takeIf { it >= 0 }
-            ?: throw invalidArgument("displayId must be a non-negative integer.")
+        val displayId = params.getValue("displayId").requireDisplayId()
         val maxDepth = params["maxDepth"]?.jsonPrimitive?.intOrNull ?: DEFAULT_SNAPSHOT_DEPTH
         if (maxDepth !in 1..100) {
             throw invalidArgument("maxDepth must be between 1 and 100.")
@@ -496,8 +514,9 @@ class AndroidBridgeMethods(
         requireKeys(
             params,
             required = setOf("action", "idempotencyKey"),
-            optional = emptySet(),
+            optional = setOf("displayId"),
         )
+        val displayId = params["displayId"]?.requireDisplayId()
         requireAccessibility()
         val idempotencyKey = params.requiredString("idempotencyKey")
         if (!UUID.matches(idempotencyKey)) {
@@ -505,11 +524,41 @@ class AndroidBridgeMethods(
         }
         val action = params["action"] as? JsonObject
             ?: throw invalidArgument("action must be an object.")
-        val command = commandParser.parse(action)
-        return when (val result = accessibility.execute(command)) {
+        val result = if (displayId == null) {
+            accessibility.execute(commandParser.parse(action))
+        } else {
+            accessibility.executeOnDisplay(parseDisplayCommand(action), displayId)
+        }
+        return when (result) {
             is AccessibilityResult.Failure -> throw result.error.toBridgeException()
             is AccessibilityResult.Success -> result.value.toJson()
         }
+    }
+
+    /**
+     * Bridge v1 的 tap/swipe 使用整像素。AI 的同名命令依赖 visualTarget 与归一化坐标，
+     * 不能共用解释方式，也不能改变旧调用或 AI 路径的准入规则。
+     */
+    private fun parseDisplayCommand(action: JsonObject): AccessibilityCommand {
+        val type = action.requiredString("type")
+        if (type != "ui.tap" && type != "ui.swipe") return commandParser.parse(action)
+        requireKeys(action, setOf("type", "params"), emptySet())
+        val params = action["params"] as? JsonObject ?: throw invalidArgument("Expected gesture parameters.")
+        fun JsonObject.integer(name: String, range: IntRange): Int =
+            (this[name] as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toIntOrNull()
+                ?.takeIf { it in range } ?: throw invalidArgument("Invalid gesture field: $name.")
+        fun point(value: JsonObject?): ScreenPoint {
+            if (value == null) throw invalidArgument("Expected a gesture point.")
+            requireKeys(value, setOf("x", "y"), emptySet())
+            return ScreenPoint(value.integer("x", 0..100_000), value.integer("y", 0..100_000))
+        }
+        if (type == "ui.tap") return AccessibilityCommand.Tap(point(params))
+        requireKeys(params, setOf("start", "end", "durationMs"), emptySet())
+        return AccessibilityCommand.Swipe(
+            start = point(params["start"] as? JsonObject),
+            end = point(params["end"] as? JsonObject),
+            durationMs = params.integer("durationMs", 1..60_000).toLong(),
+        )
     }
 
     /**

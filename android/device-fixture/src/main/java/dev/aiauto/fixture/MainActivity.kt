@@ -22,7 +22,10 @@ import android.widget.TextView
 import android.widget.ToggleButton
 
 class MainActivity : Activity() {
-    private val state = FixtureProcessState.current
+    // 以 MULTIPLE_TASK 启动双屏验收副本时独立计数，避免主屏重绘带出另一屏的结果。
+    private val state by lazy {
+        if (intent.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK != 0) FixtureState() else FixtureProcessState.current
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

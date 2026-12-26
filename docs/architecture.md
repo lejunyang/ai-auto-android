@@ -66,7 +66,7 @@ ADB 授权，不要求安装 Android App。
 - 类型化点按、滑动、长按、滚动、拖拽/有限手势、受限ASCII文本与21键白名单；
 - 应用启动/停止、deeplink与独立的设备/IME控制；各入口开放范围不同，MCP不开放所有CLI动作；
 - check wait/assert/scroll-until及判据求值；只新增的文件push/pull（有传输前存在性检查及TOCTOU限制）；
-- API33+ helper虚拟屏，焦点策略及显示0见下节；等待/视觉/Bridge等尚无多显示支持。
+- API33+ helper虚拟屏，焦点策略及显示0见下节。
 
 所有设备操作都要求 `--device SERIAL`。子进程使用可执行文件加参数数组，
 没有用户可控的 shell 字符串，也没有任意 shell 接口。直接后端得到的是像素、
@@ -76,7 +76,9 @@ UIAutomator XML 或坐标，不提供Accessibility选择器或语义录制脚本
 
 CLI 的 `display` 与可选 `--display` 在直接 ADB 后端上增加 shell 身份辅助进程。
 APK 只作 `app_process` 的 CLASSPATH，不安装、不申请权限。helper部署/启停只有CLI，
-MCP提供独立风险门下的四种管理，以及带displayId的三种观察/七类既有动作/判据/视觉工具；Bridge选择器动作不接多显示。
+MCP提供独立风险门下的四种管理，以及带displayId的三种观察、七类直连动作、判据和视觉工具。
+Bridge 选择器动作及文本写入也支持指定显示。电脑侧核对归属与界面代号，App 按请求创建固定显示的无障碍后端，
+共用语义快照的锁屏与白名单规则。LAN 无法核实 helper 归属，拒绝正数显示动作。
 虚拟屏需要 API33+；API33 至 35 模拟器已做设备验证，真机/OEM 尚待验收。
 
 ```text

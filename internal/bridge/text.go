@@ -30,7 +30,7 @@ const (
 
 // TextTarget 描述要写入文本的元素。
 //
-// 三种定位方式互斥，按可靠性排列：resourceId 最稳（结构性标识），
+// 三种定位方式按可靠性择一使用：resourceId 最稳（结构性标识），
 // contentDescription 次之，text 最弱（写入后自身就会变，不能用于重复定位）。
 type TextTarget struct {
 	// Package 限定目标应用，为空时由 App 侧按当前活动窗口判定。
@@ -86,6 +86,16 @@ func (s *Service) SetText(
 	target TextTarget,
 	text string,
 ) (json.RawMessage, error) {
+	action, err := target.SetTextAction(text)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(action)
+	return s.Action(ctx, device, action)
+}
+
+// SetTextAction 统一生成文本动作，普通和指定显示的写入共用目标校验及编码。
+func (target TextTarget) SetTextAction(text string) (json.RawMessage, error) {
 	if text == "" {
 		return nil, apperr.New(
 			apperr.CodeInvalidArgument,
@@ -125,7 +135,7 @@ func (s *Service) SetText(
 			err,
 		)
 	}
-	return s.Action(ctx, device, action)
+	return action, nil
 }
 
 // InsertText 在 displayID 指定显示的焦点输入框光标处插入文本，读不到原文时 App 侧整框替换。

@@ -25,7 +25,7 @@ func (a *App) executeBridge(
 			"Usage: aactl bridge open|info|foreground|snapshot|windows|messages|set-text|ime-show|action|close [options]",
 		)
 	}
-	service, err := a.bridgeService(client)
+	rpc, err := a.bridgeService(client)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +49,7 @@ func (a *App) executeBridge(
 		if err := adb.ValidatePairingCode(code); err != nil {
 			return nil, err
 		}
-		return service.Open(ctx, options["device"], code)
+		return rpc.Open(ctx, options["device"], code)
 	case "info":
 		options, err := parseNamedOptions(args[1:], optionSpec{
 			allowed:  optionSet("device"),
@@ -58,7 +58,7 @@ func (a *App) executeBridge(
 		if err != nil {
 			return nil, err
 		}
-		return service.Info(ctx, options["device"])
+		return rpc.Info(ctx, options["device"])
 	case "foreground":
 		// 只读活动界面的包名与类名，不拉取节点树。
 		// 自愈判断只需要"现在在哪"，而完整快照在深层界面上可能有数千节点。
@@ -75,36 +75,22 @@ func (a *App) executeBridge(
 				return nil, err
 			}
 		}
-		return service.Foreground(ctx, options["device"], targetPackage)
+		return rpc.Foreground(ctx, options["device"], targetPackage)
 	case "set-text":
 		// 桥侧文本输入：走无障碍 ACTION_SET_TEXT，不经 ADB input text 的转义，
 		// 因此支持中文与其它非 ASCII 文本。
-		options, err := parseNamedOptions(args[1:], optionSpec{
-			allowed: optionSet(
-				"device", "text", "package", "resource-id", "description", "match-text",
-			),
-			required: []string{"device", "text"},
-		})
+		options, err := parseBridgeWriteOptions(args[0], args[1:])
 		if err != nil {
 			return nil, err
 		}
-		targetPackage := options["package"]
-		if targetPackage != "" {
-			if err := adb.ValidatePackageName(targetPackage); err != nil {
-				return nil, err
-			}
+		guard, err := bridgeActionGuard(options)
+		if err != nil {
+			return nil, err
 		}
-		return service.SetText(
-			ctx,
-			options["device"],
-			bridge.TextTarget{
-				Package:            targetPackage,
-				ResourceID:         options["resource-id"],
-				ContentDescription: options["description"],
-				Text:               options["match-text"],
-			},
-			options["text"],
-		)
+		return guard.SetText(ctx, automation, service.BridgeTextRequest{
+			Device: options["device"], Text: options["text"], Package: options["package"],
+			ResourceID: options["resource-id"], Description: options["description"], MatchText: options["match-text"],
+		})
 	case "windows":
 		// 枚举可见窗口。对话框、输入法、分屏与画中画在多数场景下都不是活动窗口，
 		// 只看 snapshot 的单根时它们的节点根本不在候选集合里。
@@ -185,20 +171,24 @@ func (a *App) executeBridge(
 				)
 			}
 		}
-		return service.Snapshot(ctx, options["device"], targetPackage, maxDepth)
+		return rpc.Snapshot(ctx, options["device"], targetPackage, maxDepth)
 	case "action":
-		device, inlineAction, useStdin, err := parseBridgeActionOptions(args[1:])
+		options, err := parseBridgeWriteOptions(args[0], args[1:])
+		if err != nil {
+			return nil, err
+		}
+		guard, err := bridgeActionGuard(options)
 		if err != nil {
 			return nil, err
 		}
 		var action json.RawMessage
-		if useStdin {
+		if options["stdin"] != "" {
 			action, err = readStrictJSONObject(a.Stdin, bridge.MaxMessageBytes-1)
 			if err != nil {
 				return nil, err
 			}
 		} else {
-			action = json.RawMessage(strings.TrimSpace(inlineAction))
+			action = json.RawMessage(strings.TrimSpace(options["action"]))
 			if len(action) == 0 || action[0] != '{' {
 				return nil, usageError("Action must be one JSON object.")
 			}
@@ -212,7 +202,7 @@ func (a *App) executeBridge(
 			}
 		}
 		defer clear(action)
-		return automation.ExecuteBridgeAction(ctx, device, action)
+		return guard.Execute(ctx, automation, options["device"], action)
 	case "close":
 		options, err := parseNamedOptions(args[1:], optionSpec{
 			allowed:  optionSet("device"),
@@ -221,7 +211,7 @@ func (a *App) executeBridge(
 		if err != nil {
 			return nil, err
 		}
-		return service.Close(ctx, options["device"])
+		return rpc.Close(ctx, options["device"])
 	default:
 		return nil, usageError(
 			"Unknown bridge command. Supported commands: open, info, foreground, snapshot, set-text, action, close.",
@@ -229,61 +219,78 @@ func (a *App) executeBridge(
 	}
 }
 
-func parseBridgeActionOptions(args []string) (
-	device string,
-	inlineAction string,
-	useStdin bool,
-	returnErr error,
-) {
-	seen := make(map[string]struct{}, 3)
+func bridgeActionGuard(options map[string]string) (service.BridgeActionOptions, error) {
+	id, err := parseDisplayOption(options)
+	if err != nil {
+		return service.BridgeActionOptions{}, err
+	}
+	expect := options["expect-generation"]
+	if expect != "" && !adb.ValidGeneration(expect) {
+		return service.BridgeActionOptions{}, usageError("Invalid --expect-generation.")
+	}
+	return service.BridgeActionOptions{DisplayID: id, ExpectGeneration: expect}, nil
+}
+
+// 两个动作入口共用缺值保护，解析错误不得回显内联动作或输入文本。
+func parseBridgeWriteOptions(command string, args []string) (map[string]string, error) {
+	var allowed map[string]bool
+	var usage string
+	switch command {
+	case "action":
+		allowed = optionSet("device", "action", "stdin", "display", "expect-generation")
+		usage = "Usage: aactl bridge action --device SERIAL (--action JSON | --stdin) [--display N] [--expect-generation GENERATION] [--json]"
+	case "set-text":
+		allowed = optionSet("device", "text", "package", "resource-id", "description", "match-text", "display", "expect-generation")
+		usage = "Usage: aactl bridge set-text --device SERIAL --text TEXT (--resource-id ID | --description DESC | --match-text TEXT) [--package PACKAGE] [--display N] [--expect-generation GENERATION] [--json]"
+	default:
+		return nil, usageError("Unknown bridge action command.")
+	}
+	options := make(map[string]string, len(allowed))
 	for index := 0; index < len(args); index++ {
 		argument := args[index]
 		if !strings.HasPrefix(argument, "--") || argument == "--" {
-			return "", "", false, usageError(
-				"Usage: aactl bridge action --device SERIAL (--action JSON | --stdin) [--json]",
-			)
+			return nil, usageError(usage)
 		}
 		nameValue := strings.TrimPrefix(argument, "--")
 		name, value, inline := strings.Cut(nameValue, "=")
-		if name != "device" && name != "action" && name != "stdin" {
-			return "", "", false, usageError("Unknown bridge action option.")
+		if !allowed[name] {
+			return nil, usageError("Unknown bridge action option.")
 		}
-		if _, duplicate := seen[name]; duplicate {
-			return "", "", false, usageError("Bridge action option was provided more than once.")
+		if _, duplicate := options[name]; duplicate {
+			return nil, usageError("Bridge action option was provided more than once.")
 		}
-		seen[name] = struct{}{}
 		if name == "stdin" {
 			if inline {
-				return "", "", false, usageError("--stdin does not accept a value.")
+				return nil, usageError("--stdin does not accept a value.")
 			}
-			useStdin = true
+			options[name] = "true"
 			continue
 		}
 		if !inline {
 			index++
 			if index >= len(args) {
-				return "", "", false, usageError("Bridge action option requires a value.")
+				return nil, usageError("Bridge action option requires a value.")
 			}
 			value = args[index]
+			// 防止 --text 等缺值时吞掉定向条件。字面量仍可通过 --text=--display=7 传入。
+			if flag, _, _ := strings.Cut(value, "="); flag == "--display" || flag == "--expect-generation" {
+				return nil, usageError("A value is missing before a display or generation option. Use --name=value for literal text.")
+			}
 		}
 		if value == "" {
-			return "", "", false, usageError("Bridge action option requires a non-empty value.")
+			return nil, usageError("Bridge action option requires a non-empty value.")
 		}
-		if name == "device" {
-			device = value
-		} else {
-			inlineAction = value
-		}
+		options[name] = value
 	}
-	if device == "" || (inlineAction == "") == !useStdin {
-		return "", "", false, usageError(
-			"Usage: aactl bridge action --device SERIAL (--action JSON | --stdin) [--json]",
-		)
+	if options["device"] == "" ||
+		command == "action" && (options["action"] == "") == (options["stdin"] == "") ||
+		command == "set-text" && options["text"] == "" {
+		return nil, usageError(usage)
 	}
-	if err := adb.ValidateSerial(device); err != nil {
-		return "", "", false, err
+	if err := adb.ValidateSerial(options["device"]); err != nil {
+		return nil, err
 	}
-	return device, inlineAction, useStdin, nil
+	return options, nil
 }
 
 func (a *App) bridgeService(client *adb.Client) (*bridge.Service, error) {

@@ -267,6 +267,18 @@ func (s *Service) Action(
 	device string,
 	action json.RawMessage,
 ) (json.RawMessage, error) {
+	return s.executeAction(ctx, device, action, nil)
+}
+
+// DisplayAction 对显式主屏也先探测能力，避免旧 App 忽略新字段而操作其它屏。
+func (s *Service) DisplayAction(ctx context.Context, device string, displayID int, action json.RawMessage) (json.RawMessage, error) {
+	if displayID < 0 || displayID > 2147483647 {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "Invalid display ID.", false, map[string]any{"field": "displayId"})
+	}
+	return s.executeAction(ctx, device, action, &displayID)
+}
+
+func (s *Service) executeAction(ctx context.Context, device string, action json.RawMessage, displayID *int) (json.RawMessage, error) {
 	var actionObject map[string]any
 	if err := json.Unmarshal(action, &actionObject); err != nil {
 		return nil, apperr.Wrap(
@@ -276,19 +288,26 @@ func (s *Service) Action(
 			err,
 		)
 	}
+	params := map[string]any{"action": actionObject}
+	if displayID != nil {
+		const capability = "action.execute.displayId"
+		available, err := s.capabilityAvailable(ctx, device, capability)
+		if err != nil {
+			return nil, err
+		}
+		if !available {
+			return nil, apperr.New(apperr.CodeCapabilityMissing,
+				"The Android app cannot target actions to a display; update it and enable its accessibility service.",
+				false, map[string]any{"capability": capability})
+		}
+		params["displayId"] = *displayID
+	}
 	idempotencyKey, err := newRequestID()
 	if err != nil {
 		return nil, err
 	}
-	return s.call(
-		ctx,
-		device,
-		"action.execute",
-		map[string]any{
-			"action":         actionObject,
-			"idempotencyKey": idempotencyKey,
-		},
-	)
+	params["idempotencyKey"] = idempotencyKey
+	return s.call(ctx, device, "action.execute", params)
 }
 
 // ExecuteAttestedVisualAction 发送一次不可重放的完整视觉 evidence，并清零图片输入。

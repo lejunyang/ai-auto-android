@@ -68,6 +68,7 @@ func requireSemanticBridgeActionAllowed(action string) error {
 // 三个定位字段用 anyOf 约束「至少填一个」，与 bridgeSetTextSchema 同理：
 // 全空会匹配到任意节点，动作落点将不可预期。
 type bridgeActionInput struct {
+	service.BridgeActionOptions
 	Device      string `json:"device"`
 	Action      string `json:"action"`
 	Package     string `json:"package,omitempty"`
@@ -156,6 +157,8 @@ func bridgeActionSchema() json.RawMessage {
 		"required":["device","action"],
 		"properties":{
 			"device":` + deviceSchema() + `,
+			"displayId":` + displayIDSchema() + `,
+			"expectGeneration":` + generationSchema() + `,
 			"action":{"enum":["ui.click","ui.longClick","ui.scrollIntoView","ui.nodeAction"]},
 			"package":` + packageSchema() + `,
 			"resourceId":{"type":"string","minLength":1,"maxLength":512},
@@ -198,6 +201,16 @@ type bridgeActionOutput struct {
 	MatchScore  float64 `json:"matchScore,omitempty"`
 }
 
+// 两个 Bridge 工具共用显示说明和错误规则，保留旧调用的错误文本。
+const bridgeTargetNote = " Optional displayId targets only that display (0 for primary, positive IDs must be helper-owned). An unsupported target fails without fallback. Pass expectGeneration from hierarchy (h1-) or semantic (s1-, same displayId) to reject stale observations before acting."
+
+func bridgeActionError(options service.BridgeActionOptions, err error) error {
+	if options == (service.BridgeActionOptions{}) {
+		return err
+	}
+	return displayToolError(err)
+}
+
 // addBridgeActionTool 注册语义动作工具。
 func addBridgeActionTool(server *mcp.Server, automation service.Automation) {
 	mcp.AddTool(server, &mcp.Tool{
@@ -207,7 +220,7 @@ func addBridgeActionTool(server *mcp.Server, automation service.Automation) {
 			"resourceId (most reliable), description, or matchText. Requires an established " +
 			"bridge session; without one the call fails rather than falling back to coordinates. " +
 			"Only element-scoped actions are available here: app lifecycle, system surfaces, " +
-			"clipboard and coordinate gestures are deliberately excluded.",
+			"clipboard and coordinate gestures are deliberately excluded." + bridgeTargetNote,
 		InputSchema:  bridgeActionSchema(),
 		OutputSchema: bridgeActionOutputSchema(),
 		Annotations:  actionAnnotations(),
@@ -223,9 +236,9 @@ func addBridgeActionTool(server *mcp.Server, automation service.Automation) {
 		if err != nil {
 			return nil, bridgeActionOutput{}, err
 		}
-		raw, err := automation.ExecuteBridgeAction(ctx, input.Device, action)
+		raw, err := input.BridgeActionOptions.Execute(ctx, automation, input.Device, action)
 		if err != nil {
-			return nil, bridgeActionOutput{}, err
+			return nil, bridgeActionOutput{}, bridgeActionError(input.BridgeActionOptions, err)
 		}
 		var output bridgeActionOutput
 		// App 侧应答字段可能多于这里声明的四个；解析失败不应让已经成功的动作

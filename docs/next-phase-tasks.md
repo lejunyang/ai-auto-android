@@ -1341,7 +1341,7 @@ v4l2loopback 与它们有本质区别：它是内核模块，创建真实的 `/d
    [进度证据](../.trae/specs/virtual-display-screen-off/progress.md) 为准。
    本分支MCP管理/目标观察与六类动作、主屏0、二值焦点策略由
    [vdisplay-mcp-and-focus](../.trae/specs/vdisplay-mcp-and-focus/progress.md)交付；helper启停仍CLI，
-   Bridge/App AI的多显示未接入，余项见N60，不回写已完成MVP。
+   Bridge 选择器动作的后续验收见 N60.8，App AI 未接入，不回写已完成 MVP。
 4. **视觉动作类型扩展**：`android_visual_action_execute` 目前只允许
    tap / long-click / swipe，是刻意收窄。
 5. **OCR**：`visual-observation-proposal.schema.json` 的 `source` 已预留 `ocr`，
@@ -1376,9 +1376,9 @@ N60.1、N60.2已完成，其余子项只登记、未实施；实施前各建独�
 | N60.5 无显示编号层级的语义与缺文件错误 | 主屏0已交付；旧默认仍读活动窗口、缺文件仍可能误报无效XML。先决定兼容命名/提示，再测试双屏交替焦点；为旧exec-out缺文件精确识别本次UUID诊断，保持坏XML拒绝 | internal/adb、service/cli/mcpserver必要映射及独立规格；原argv兼容测试、显示0/活动窗口双证据、stdout退出0与stderr退出1、相似诊断反例，不能静默改成主屏 | fix(observe): clarify legacy hierarchy ownership and missing output |
 | N60.6 虚拟摄像头：实现与分层验收 | [独立规格](../.trae/specs/virtual-camera/spec.md)：静态PNG/JPEG、MCP仅camera:back、可选保留关联已实现。b6416历史读回/切图/33分钟与模拟器四项（MCP 2/3及失败保留）不变。b6956曾在旧拆除顺序下死锁；负责人重启后，集成方2026-11-19以70f8ae3构建复验：close、带开关stop、默认stop三种出流拆除路径各1次未卡死，关联10及虚拟CAMERA授权跨手机/helper重启保留，无权限框且读回；最终默认stop移除关联10 | BUSY可重试、退出4，待释放原编号占容量；stop/启动回滚不删仍在用资源。BUSY实际触发与人工释放后同编号恢复、两屏同时shutdown、创建失败残留仍待验，本次均在6秒内释放。禁止出流kill helper/自动force-stop/重建/授权；单次成功不证明全部时序安全，原高分辨率/steal/IME/息屏/第三方/多轮统计等仍未验 | 本轮仅docs(camera)记录集成方仓库外证据，不操作设备、不push、不改代码；[b6956复验](../.trae/specs/virtual-camera/progress.md#b6956-recheck-20261119)与旧MCP失败记录保留 |
 | N60.7 虚拟屏ui.scroll：已交付，API35 模拟器已验 | 见[虚拟屏操作规格](../.trae/specs/virtual-display-operations/spec.md)；连同 drag、multi-tap、path-gesture、deeplink 的 --display。API33/34 与真机未验。原要求：依赖N60.1；先RED验证现拒绝displayId，再从已验归属目标屏读取尺寸，以原方向/幅度上限合成滚动；接CLI/MCP同名目标，保留白名单标准 | internal/adb/service/cli/mcpserver及新emulator滚动脚本；不同尺寸双屏精确滚动位置、无效目标不回退、显示0独立、未指定目标兼容、连续冷启动 | feat(display): scroll using the target display dimensions |
-| N60.8 等待/断言/滚动直到、视觉与Bridge多显示：部分交付 | 等待/断言/滚动直到、视觉候选与原子视觉动作已交付并在 API35 模拟器验证，见[虚拟屏操作规格](../.trae/specs/virtual-display-operations/spec.md)；Bridge 选择器动作、录制回放与 App 内 AI 的多显示仍未做。原要求：依赖N60.5/7；逐工具先定义窗口/选择器/帧与动作归属，绑定display及observation，判据从同屏求值；未接入者继续明确拒绝，不能删除目标重试 | 各新规格明确internal/adb/service/mcpserver、视觉与Bridge协议/Android端所有权；共享协议单一集成者。证据须跨屏同名节点歧义、漂移/失效/无回退及真实stdio；不放宽既有三道门 | feat(display): bind predicates and observations to a display；Bridge/视觉另分提交 |
+| N60.8 等待/断言/滚动直到、视觉与 Bridge 多显示（部分交付） | 依赖 N60.5/7。[判据与视觉动作](../.trae/specs/virtual-display-operations/spec.md) 已验。[Bridge 选择器动作和中文设值](../.trae/specs/virtual-display-semantic-actions/progress.md) 在 API 35 只读模拟器实测。录制回放与 App AI 多显示未做，另建规格绑定窗口、观察与动作归属，失败不可删除目标重试 | internal/bridge、service、cli、mcpserver 在电脑端核对显示归属，Android 无障碍后端提交前检查同屏窗口与授权，协议由单一集成者维护。证据含同名控件、漂移、失效与真实 stdio。风险门不变，真机与 API 33/34 的 Bridge 动作未验 | feat(display): bind bridge actions to a display |
 | N60.9 fixture API35 edge-to-edge布局 | 独立夹具修复，不改生产App/Bridge；确认主屏320×640输入框[12,31][308,79]被标题栏至y80遮挡，按WindowInsets处理布局并验证所有目标可见可点 | android/device-fixture与新scripts/emulator/fixture-layout/；固定API/分辨率/密度，原始bounds/截图、输入focused与精确文本、对既有手势/滚动回归；修复前后的失败测试 | fix(fixture): keep editable controls below system bars |
-| N60.10 isolated无IME与中文输入 | 依赖N60.8相关归属设计，先落安全/能力决策；当前只受限ASCII，Bridge Unicode工具不接受displayId。评估显示绑定的语义输入或IME策略，不伪称键盘显示、不借剪贴板绕过 | 独立规格决定API/授权与internal/service/mcpserver、Android语义路由范围后才实现；中文/组合文本精确落点、主屏不变、无IME/失败拒绝、API33/34与OEM矩阵 | docs(spec): decide isolated display text input；批准后再feat实现 |
+| N60.10 isolated 无 IME 与中文输入 | N60.8 已在 API 35 夹具验证 Bridge 按显示整框设值，直连文本仍限 ASCII。组合输入与 IME 策略待单独评估，不伪称键盘显示、不借剪贴板绕过 | 独立规格决定 API、授权与 internal/service/mcpserver、Android 语义路由范围。验证组合文本落点、主屏不变、无 IME 时失败拒绝、API 33/34 与 OEM 矩阵 | docs(spec): decide isolated display text input |
 
 #### N60.6 后续项（含已完成的单机复验，其余未验范围逐项保留）
 

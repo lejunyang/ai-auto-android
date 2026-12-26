@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lejunyang/ai-auto-android/internal/adb"
 	"github.com/lejunyang/ai-auto-android/internal/apperr"
 	"github.com/lejunyang/ai-auto-android/internal/bridge"
 	"github.com/lejunyang/ai-auto-android/internal/process"
+	"github.com/lejunyang/ai-auto-android/internal/service"
 )
 
 func TestBridgeOpenCreatesForwardWithoutLeakingSecrets(t *testing.T) {
@@ -197,6 +199,102 @@ func TestBridgeActionInlineModeRemainsCompatible(t *testing.T) {
 	}
 	if rpc.callCount != 1 || !bytes.Contains(rpc.lastParams, []byte(`"ui.back"`)) {
 		t.Fatalf("RPC count=%d params=%s", rpc.callCount, rpc.lastParams)
+	}
+}
+
+// 显式 0 也必须穿过能力门，且 displayId 只出现在 action.execute 的参数层。
+func TestBridgeCommandsExplicitPrimary(t *testing.T) {
+	const action = `{"type":"ui.click","params":{}}`
+	for _, args := range [][]string{
+		{"action", "--stdin", "--display", "0"},
+		{"action", "--action", action, "--display=0"},
+		{"action", "--display=0", "--action=" + action},
+		{"set-text", "--resource-id", "id", "--text", "中文", "--display", "0"},
+	} {
+		rpc := &cliBridgeClient{callResult: json.RawMessage(`{"capabilities":[{"name":"action.execute.displayId","available":true}]}`)}
+		app, stdout := testApp(&scriptedExecutor{}, action)
+		app.BridgeClient = rpc
+		app.BridgeStore = &cliSessionStore{session: cliValidSession(), exists: true}
+		if code := app.Run(context.Background(), append(append([]string{"bridge"}, args...), "--device", "SERIAL", "--json")); code != 0 {
+			t.Fatalf("%v output=%s", args, stdout)
+		}
+		var params map[string]json.RawMessage
+		if json.Unmarshal(rpc.lastParams, &params) != nil || rpc.callCount != 2 || len(params) != 3 ||
+			string(params["displayId"]) != "0" || bytes.Contains(params["action"], []byte("displayId")) {
+			t.Fatalf("%v calls=%d params=%s", args, rpc.callCount, rpc.lastParams)
+		}
+	}
+}
+
+// 参数缺值不能吞掉紧随其后的显示或代号约束，从而在主屏上无条件执行。
+func TestBridgeCommandsRejectGuardAsMissingValue(t *testing.T) {
+	for _, guard := range []string{"--display=7", "--display", "--expect-generation=h1-0123456789abcdef", "--expect-generation"} {
+		for _, args := range [][]string{
+			{"set-text", "--resource-id", "id", "--text", guard},
+			{"set-text", "--text", "中文", "--resource-id", guard},
+			{"set-text", "--text", "中文", "--description", guard},
+			{"set-text", "--text", "中文", "--match-text", guard},
+			{"action", "--action", guard},
+			{"action", "--stdin", "--display", guard},
+		} {
+			rpc := &cliBridgeClient{callResult: json.RawMessage(`{"matched":true}`)}
+			app, _ := testApp(&scriptedExecutor{}, `{"type":"ui.click","params":{}}`)
+			app.BridgeClient = rpc
+			app.BridgeStore = &cliSessionStore{session: cliValidSession(), exists: true}
+			argv := append([]string{"bridge"}, args...)
+			if code := app.Run(context.Background(), append(argv, "--device", "SERIAL", "--json")); code != apperr.ExitArgument || rpc.callCount != 0 {
+				t.Errorf("%v code=%d calls=%d", args, code, rpc.callCount)
+			}
+		}
+	}
+}
+
+// 用等号绑定的文本是字面量，即使形似约束参数也必须原样传输。
+func TestBridgeSetTextAllowsLiteralGuardValue(t *testing.T) {
+	rpc := &cliBridgeClient{callResult: json.RawMessage(`{"matched":true}`)}
+	app, _ := testApp(&scriptedExecutor{}, "")
+	app.BridgeClient = rpc
+	app.BridgeStore = &cliSessionStore{session: cliValidSession(), exists: true}
+	args := []string{"bridge", "set-text", "--device", "SERIAL", "--resource-id=id", "--text=--display=7", "--json"}
+	if code := app.Run(context.Background(), args); code != 0 || rpc.callCount != 1 || !bytes.Contains(rpc.lastParams, []byte(`"text":"--display=7"`)) {
+		t.Fatalf("code=%d calls=%d params=%s", code, rpc.callCount, rpc.lastParams)
+	}
+}
+
+// 用实际 service 和 RPC 替身贯通两条命令，陈旧代号应只读快照，不能发出动作。
+func TestBridgeCommandsGuardGenerationBeforeSubmission(t *testing.T) {
+	for _, args := range [][]string{
+		{"action", "--stdin"},
+		{"set-text", "--resource-id", "id", "--text", "中文"},
+	} {
+		current := service.SemanticGeneration(nil)
+		for _, generation := range []string{current, "s1-0123456789abcdef"} {
+			executor := &scriptedExecutor{}
+			app, stdout := testApp(executor, `{"type":"ui.click","params":{}}`)
+			rpc := &cliBridgeClient{callResult: json.RawMessage(`{"capabilities":[{"name":"action.execute.displayId","available":true},{"name":"ui.snapshot.displayId","available":true}],"displayId":7,"windows":[]}`)}
+			app.BridgeClient = rpc
+			app.BridgeStore = &cliSessionStore{session: cliValidSession(), exists: true}
+			client := adb.NewClient("adb", executor)
+			b, err := app.bridgeService(client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.Automation = service.NewWithDisplays(client, &cliOwnedDisplays{}, b)
+			argv := append([]string{"bridge"}, args...)
+			if generation == current {
+				argv = append(argv, "--display", "7", "--expect-generation", generation)
+			} else {
+				argv = append(argv, "--display=7", "--expect-generation="+generation)
+			}
+			code := app.Run(context.Background(), append(argv, "--device", "SERIAL", "--json"))
+			if generation == current {
+				if code != 0 || rpc.callCount != 4 || !bytes.Contains(rpc.lastParams, []byte(`"displayId":7`)) || bytes.Contains(rpc.lastParams, []byte("expectGeneration")) {
+					t.Fatalf("%v calls=%d params=%s output=%s", args, rpc.callCount, rpc.lastParams, stdout)
+				}
+			} else if e := decodeEnvelope(t, stdout.Bytes()); code == 0 || e.Error == nil || e.Error.Code != apperr.CodeObservationStale || rpc.callCount != 2 || rpc.lastParams != nil {
+				t.Fatalf("%v stale calls=%d output=%s", args, rpc.callCount, stdout)
+			}
+		}
 	}
 }
 

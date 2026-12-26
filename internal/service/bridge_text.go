@@ -17,7 +17,7 @@ import (
 
 // BridgeTextRequest 描述一次桥侧文本输入。
 //
-// 三个定位字段互斥且至少填一个，由 bridge.TextTarget 校验；
+// 三个定位字段至少填一个，由 bridge.TextTarget 校验并按优先级择一使用；
 // 这里不重复该判据，避免两处规则不一致。
 type BridgeTextRequest struct {
 	Device string `json:"device"`
@@ -30,6 +30,24 @@ type BridgeTextRequest struct {
 	MatchText   string `json:"matchText,omitempty"`
 }
 
+// textTarget 在组装选择器前校验设备和包名，避免按显示写入时遗漏旧通道的参数检查。
+func (request BridgeTextRequest) textTarget() (bridge.TextTarget, error) {
+	if err := adb.ValidateSerial(request.Device); err != nil {
+		return bridge.TextTarget{}, err
+	}
+	if request.Package != "" {
+		if err := adb.ValidatePackageName(request.Package); err != nil {
+			return bridge.TextTarget{}, err
+		}
+	}
+	return bridge.TextTarget{
+		Package:            request.Package,
+		ResourceID:         request.ResourceID,
+		ContentDescription: request.Description,
+		Text:               request.MatchText,
+	}, nil
+}
+
 // BridgeSetText 通过 App Bridge 把文本写入指定元素。
 //
 // 返回 App 侧的原始应答（含 route、matchedPath、matchScore），
@@ -39,26 +57,12 @@ func (s *Service) BridgeSetText(
 	ctx context.Context,
 	request BridgeTextRequest,
 ) (json.RawMessage, error) {
-	if err := adb.ValidateSerial(request.Device); err != nil {
+	target, err := request.textTarget()
+	if err != nil {
 		return nil, err
-	}
-	if request.Package != "" {
-		if err := adb.ValidatePackageName(request.Package); err != nil {
-			return nil, err
-		}
 	}
 	if s.bridge == nil {
 		return nil, unavailable("bridge text input")
 	}
-	return s.bridge.SetText(
-		ctx,
-		request.Device,
-		bridge.TextTarget{
-			Package:            request.Package,
-			ResourceID:         request.ResourceID,
-			ContentDescription: request.Description,
-			Text:               request.MatchText,
-		},
-		request.Text,
-	)
+	return s.bridge.SetText(ctx, request.Device, target, request.Text)
 }

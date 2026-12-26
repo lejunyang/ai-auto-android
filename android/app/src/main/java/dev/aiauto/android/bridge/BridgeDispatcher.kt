@@ -19,6 +19,19 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
+internal const val ACTION_DISPLAY_CAPABILITY = "action.execute.displayId"
+
+/** 仅缺少字段表示旧调用。显式 null、字符串和溢出值都不能变成主屏请求。 */
+internal fun JsonElement.requireDisplayId(): Int =
+    (this as? JsonPrimitive)
+        ?.takeUnless(JsonPrimitive::isString)
+        ?.content?.toIntOrNull()
+        ?.takeIf { it >= 0 }
+        ?: throw BridgeException(
+            code = BridgeErrorCode.INVALID_ARGUMENT,
+            message = "displayId must be a non-negative integer.",
+        )
+
 class BridgeDispatcher(
     private val methodHandler: BridgeMethodHandler,
     private val sessionManager: BridgeSessionAuthority,
@@ -169,7 +182,26 @@ class BridgeDispatcher(
                 message = "LAN handshake already completed connection authentication.",
             )
         }
+        if (request.method == METHOD_ACTION_EXECUTE) {
+            request.params["displayId"]?.let { requireLanActionDisplay(it.requireDisplayId()) }
+        }
         return routeMethod(request)
+    }
+
+    /** LAN 没有 rpc.hello 和电脑端的 displayd 归属证明，认证令牌也不能证明目标屏归属。 */
+    private fun requireLanActionDisplay(displayId: Int) {
+        if (methodHandler.capabilities().none { it.name == ACTION_DISPLAY_CAPABILITY && it.available }) {
+            throw BridgeException(
+                code = BridgeErrorCode.CAPABILITY_UNAVAILABLE,
+                message = "The bridge does not support display-specific actions.",
+            )
+        }
+        if (displayId > 0) {
+            throw BridgeException(
+                code = BridgeErrorCode.PERMISSION_DENIED,
+                message = "LAN Bridge cannot verify virtual display ownership.",
+            )
+        }
     }
 
     private fun routeMethod(request: ParsedBridgeRequest): JsonObject =

@@ -90,12 +90,17 @@ class WindowSnapshotter(
      * 动作执行时必须重新取根而不能复用快照期间的节点：快照到执行之间
      * 界面可能已经变化，沿用旧节点会对已失效的 View 派发动作。
      */
-    fun rootOf(service: AccessibilityService, windowId: Int): AccessibilityNodeInfo? =
-        runCatching { service.windows }
-            .getOrNull()
-            .orEmpty()
+    fun rootOf(service: AccessibilityService, windowId: Int, displayId: Int? = null): AccessibilityNodeInfo? {
+        val windows = if (displayId == null) {
+            runCatching { service.windows }.getOrNull().orEmpty()
+        } else {
+            service.dropNodeCache(sdkInt)
+            service.windowsOnDisplay(displayId)
+        }
+        return windows
             .firstOrNull { it.id == windowId }
             ?.let { window -> runCatching { window.root }.getOrNull() }
+    }
 
     private fun AccessibilityWindowInfo.screenBounds(): ScreenBounds {
         val bounds = Rect()

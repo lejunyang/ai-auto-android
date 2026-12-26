@@ -12,6 +12,8 @@ import dev.aiauto.android.accessibility.model.AccessibilityCommand
 import dev.aiauto.android.accessibility.model.AccessibilityErrorCode
 import dev.aiauto.android.accessibility.model.AccessibilityResult
 import dev.aiauto.android.accessibility.model.ActionExecution
+import dev.aiauto.android.accessibility.model.ActionRoute
+import dev.aiauto.android.accessibility.model.ScreenPoint
 import dev.aiauto.android.accessibility.model.ScreenBounds
 import dev.aiauto.android.accessibility.model.UiBounds
 import dev.aiauto.android.accessibility.model.UiNodeSnapshot
@@ -30,6 +32,7 @@ import dev.aiauto.android.automation.recording.ScriptRequirements
 import dev.aiauto.android.automation.recording.ScriptVariable
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -386,6 +389,113 @@ class AndroidBridgeMethodsTest {
 
         assertEquals(BridgeErrorCode.PERMISSION_DENIED, error.code)
         assertTrue(error.retryable)
+    }
+
+    // 线上只允许在 action 旁指定显示；缺少显示执行能力时绝不能调用旧的 execute。
+    private fun clickParams(display: String? = null): JsonObject = buildJsonObject {
+        put("idempotencyKey", "123e4567-e89b-42d3-a456-426614174001")
+        put(
+            "action",
+            Json.parseToJsonElement(
+                """{"type":"ui.click","params":{"target":{"selectorCandidates":""" +
+                    """[{"strategy":"text","value":"OK","weight":1.0}]}}}""",
+            ),
+        )
+        if (display != null) put("displayId", Json.parseToJsonElement(display))
+    }
+
+    @Test
+    fun `only an omitted display uses legacy execution and response bytes do not change`() {
+        val context = mockk<Context>()
+        every { context.applicationContext } returns context
+        val gateway = mockk<AccessibilityBridgeGateway>()
+        every { gateway.isAvailable() } returns true
+        val success = AccessibilityResult.Success(ActionExecution(route = ActionRoute.NODE_ACTION))
+        every { gateway.execute(any()) } returns success
+        every { gateway.executeOnDisplay(any(), any()) } returns success
+        val methods = AndroidBridgeMethods(context, FakeRecordingGateway(), gateway)
+        for (id in listOf(null, "0", "4", "2147483647")) {
+            val result = methods.handle("action.execute", clickParams(id))
+            assertEquals("""{"route":"nodeAction"}""", result.toString())
+        }
+        verify(exactly = 1) { gateway.execute(any<AccessibilityCommand.Click>()) }
+        for (id in listOf(0, 4, Int.MAX_VALUE)) {
+            verify(exactly = 1) { gateway.executeOnDisplay(any<AccessibilityCommand.Click>(), id) }
+        }
+    }
+
+    @Test
+    fun `explicit display gestures use strict protocol pixel coordinates without changing provider commands`() {
+        val context = mockk<Context>()
+        every { context.applicationContext } returns context
+        val gateway = mockk<AccessibilityBridgeGateway>()
+        every { gateway.isAvailable() } returns true
+        every { gateway.executeOnDisplay(any(), 4) } returns
+            AccessibilityResult.Success(ActionExecution(route = ActionRoute.SCREEN_GESTURE))
+        val methods = AndroidBridgeMethods(context, FakeRecordingGateway(), gateway)
+        fun run(action: String, id: String? = "4") = methods.handle(
+            "action.execute",
+            JsonObject(clickParams(id) + ("action" to Json.parseToJsonElement(action))),
+        )
+        val tap = """{"type":"ui.tap","params":{"x":35,"y":81}}"""
+        val swipe = """{"type":"ui.swipe","params":{"start":{"x":2,"y":8},"end":{"x":2,"y":1},"durationMs":450}}"""
+        run(tap)
+        run(swipe)
+        for (raw in listOf(tap, swipe)) {
+            assertThrows(BridgeException::class.java) { run(raw, null) }
+        }
+        for (bad in listOf(
+            tap.replace("35", "\"35\""), tap.replace("35", "-1"), tap.replace("81", "null"),
+            tap.replace("35", "100001"), tap.replace("35", "1.2"), tap.replace("35", "35,\"displayId\":0"),
+            swipe.replace("450", "0"), swipe.replace("450", "60001"), swipe.replace("450", "450,\"extra\":0"),
+        )) {
+            assertEquals(BridgeErrorCode.INVALID_ARGUMENT, assertThrows(BridgeException::class.java) { run(bad) }.code)
+        }
+        verify(exactly = 1) { gateway.executeOnDisplay(AccessibilityCommand.Tap(ScreenPoint(35, 81)), 4) }
+        verify(exactly = 1) {
+            gateway.executeOnDisplay(AccessibilityCommand.Swipe(ScreenPoint(2, 8), ScreenPoint(2, 1), 450), 4)
+        }
+        verify(exactly = 2) { gateway.executeOnDisplay(any(), any()) }
+        verify(exactly = 0) { gateway.execute(any()) }
+    }
+
+    @Test
+    fun `display actions reject invalid ids and never fall back to legacy execution`() {
+        val context = mockk<Context>()
+        every { context.applicationContext } returns context
+        val methods = AndroidBridgeMethods(context, FakeRecordingGateway(), DisplayGateway())
+        for (id in listOf("null", "\"4\"", "-1", "4.2", "true", "[]", "{}", "2147483648")) {
+            val error = assertThrows(BridgeException::class.java) {
+                methods.handle("action.execute", clickParams(id))
+            }
+            assertEquals(id, BridgeErrorCode.INVALID_ARGUMENT, error.code)
+        }
+        // expectGeneration 由电脑端校验，不能由发起方塞入 Bridge 线协议后跳过复核。
+        val extra = JsonObject(clickParams("4") + ("expectGeneration" to JsonPrimitive("s1-test")))
+        assertEquals(
+            BridgeErrorCode.INVALID_ARGUMENT,
+            assertThrows(BridgeException::class.java) { methods.handle("action.execute", extra) }.code,
+        )
+        for (id in listOf("0", "4")) {
+            val error = assertThrows(BridgeException::class.java) {
+                methods.handle("action.execute", clickParams(id))
+            }
+            assertEquals(id, BridgeErrorCode.CAPABILITY_UNAVAILABLE, error.code)
+        }
+    }
+
+    @Test
+    fun `display action capability follows live accessibility availability`() {
+        val context = mockk<Context>()
+        every { context.applicationContext } returns context
+        val gateway = mockk<AccessibilityBridgeGateway>()
+        val methods = AndroidBridgeMethods(context, FakeRecordingGateway(), gateway)
+        for (enabled in listOf(true, false)) {
+            every { gateway.isAvailable() } returns enabled
+            val capability = methods.capabilities().single { it.name == "action.execute.displayId" }
+            assertEquals(enabled, capability.available)
+            assertEquals(if (enabled) "granted" else "denied", capability.permission)
+        }
     }
 
     private class DisplayGateway(private val locked: Boolean = false) : AccessibilityBridgeGateway {

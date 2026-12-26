@@ -302,6 +302,77 @@
       }
     },
     {
+      "name": "authorized bridge click on a virtual display",
+      "schema": "bridge-request.schema.json",
+      "data": {
+        "jsonrpc": "2.0",
+        "id": "f972d143-cae6-43f1-bbb5-edff79a23392",
+        "requestId": "f972d143-cae6-43f1-bbb5-edff79a23392",
+        "protocolVersion": "1.0",
+        "method": "action.execute",
+        "params": {
+          "displayId": 2,
+          "action": {
+            "type": "ui.click",
+            "params": {
+              "target": {
+                "packageName": "dev.aiauto.fixture",
+                "selectorCandidates": [
+                  {
+                    "strategy": "resourceId",
+                    "value": "dev.aiauto.fixture:id/click_target",
+                    "weight": 1,
+                    "required": true
+                  }
+                ]
+              }
+            }
+          },
+          "idempotencyKey": "2449d45b-3d60-4845-9546-9fda65b26b23"
+        },
+        "deadlineMs": 10000,
+        "token": "4GJw5tzL7-Wa_gP8xUiVN6eC2zS7hHdx"
+      }
+    },
+    {
+      "name": "authorized bridge action on the explicit primary display",
+      "schema": "bridge-request.schema.json",
+      "data": {
+        "jsonrpc": "2.0",
+        "id": "62e01b7b-29b8-479a-98ab-b05dd3c84766",
+        "requestId": "62e01b7b-29b8-479a-98ab-b05dd3c84766",
+        "protocolVersion": "1.0",
+        "method": "action.execute",
+        "params": {
+          "displayId": 0,
+          "action": { "type": "ui.back", "params": {} },
+          "idempotencyKey": "16ddc19c-d71f-49aa-b2cc-b02979114345"
+        },
+        "deadlineMs": 10000,
+        "token": "4GJw5tzL7-Wa_gP8xUiVN6eC2zS7hHdx"
+      }
+    },
+    {
+      "name": "bridge snapshot display capability",
+      "schema": "capability.schema.json",
+      "data": {
+        "name": "ui.snapshot.displayId",
+        "version": "1.0.0",
+        "available": true,
+        "permission": "granted"
+      }
+    },
+    {
+      "name": "bridge action display capability",
+      "schema": "capability.schema.json",
+      "data": {
+        "name": "action.execute.displayId",
+        "version": "1.0.0",
+        "available": true,
+        "permission": "granted"
+      }
+    },
+    {
       "name": "bridge success response",
       "schema": "bridge-response.schema.json",
       "data": {
@@ -429,6 +500,54 @@
     }
   ],
   "invalid": [
+    {
+      "name": "display capability names are case sensitive",
+      "schema": "capability.schema.json",
+      "expectedError": "$.name",
+      "data": {
+        "name": "action.execute.displayID",
+        "version": "1.0.0",
+        "available": true
+      }
+    },
+    {
+      "name": "null display is not an omitted display on bridge actions",
+      "schema": "bridge-request.schema.json",
+      "expectedError": "$.params.displayId: type expected integer",
+      "data": {
+        "jsonrpc": "2.0",
+        "id": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "requestId": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "protocolVersion": "1.0",
+        "method": "action.execute",
+        "params": {
+          "displayId": null,
+          "action": { "type": "ui.back", "params": {} },
+          "idempotencyKey": "16ddc19c-d71f-49aa-b2cc-b02979114345"
+        },
+        "deadlineMs": 10000,
+        "token": "4GJw5tzL7-Wa_gP8xUiVN6eC2zS7hHdx"
+      }
+    },
+    {
+      "name": "negative display is rejected on bridge actions",
+      "schema": "bridge-request.schema.json",
+      "expectedError": "$.params.displayId: minimum is 0",
+      "data": {
+        "jsonrpc": "2.0",
+        "id": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "requestId": "a1960402-31ac-457e-9e82-e9bdd7eb3af1",
+        "protocolVersion": "1.0",
+        "method": "action.execute",
+        "params": {
+          "displayId": -1,
+          "action": { "type": "ui.back", "params": {} },
+          "idempotencyKey": "16ddc19c-d71f-49aa-b2cc-b02979114345"
+        },
+        "deadlineMs": 10000,
+        "token": "4GJw5tzL7-Wa_gP8xUiVN6eC2zS7hHdx"
+      }
+    },
     {
       "name": "CLI success cannot carry an error",
       "schema": "cli-envelope.schema.json",

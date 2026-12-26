@@ -137,13 +137,17 @@ transientMessages、recordings。前四种为直连观察，后四种要求Bridg
 aactl observe hierarchy --device SERIAL --display 0 --json
 aactl observe screenshot --device SERIAL --display 0 --output primary.png --json
 aactl observe hierarchy --device SERIAL --display 2 --json
+aactl observe semantic --device SERIAL --display 2 --json
 ```
 
 0明确主屏，不要求helper；正整数必须归操作员已启动的helper所有，示例2须替换为实际ID。
 不带显示参数的旧层级读的是活动窗口，可能来自虚拟屏；不用于证明主屏身份。
 按显示层级format=uiautomator-windows-xml，只含该display窗口组。
 MCP的screenshot/hierarchy/semantic、等待/断言/滚动直到接受同名displayId；视觉候选只接受正整数；
-其它观察与Bridge工具收到此字段明确拒绝。
+Bridge 已配对且具备 `ui.snapshot.displayId` 时，semantic 只返回目标屏白名单窗口。
+将同一显示的代号和编号一同交给 android_bridge_action 或 android_bridge_set_text，
+对应参数为 expectGeneration 与 displayId。动作还需 `action.execute.displayId` 能力。
+其它观察和 Bridge 工具仍拒绝显示编号，不可省略编号重试。
 
 focus默认isolated：API34+不打断主屏输入，但息屏无层级、虚拟屏无IME；steal可息屏层级
 但打断主屏输入法。API33 focusIsolated=false。DISPLAY_EMPTY要求先在目标屏启动应用；

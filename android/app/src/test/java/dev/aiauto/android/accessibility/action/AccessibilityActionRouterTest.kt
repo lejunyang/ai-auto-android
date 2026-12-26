@@ -12,6 +12,8 @@ import dev.aiauto.android.accessibility.model.AccessibilityErrorCode
 import dev.aiauto.android.accessibility.model.AccessibilityResult
 import dev.aiauto.android.accessibility.model.ActionExecution
 import dev.aiauto.android.accessibility.model.ActionRoute
+import dev.aiauto.android.accessibility.model.ClipboardOperation
+import dev.aiauto.android.accessibility.model.DeviceKey
 import dev.aiauto.android.accessibility.model.GlobalAction
 import dev.aiauto.android.accessibility.model.Gesture
 import dev.aiauto.android.accessibility.model.NodeAction
@@ -32,6 +34,61 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AccessibilityActionRouterTest {
+    @Test
+    fun `display gesture carries matched package and never retries a rejected tap`() {
+        val backend = FakeActionBackend(displayId = 5)
+        val target = selectorTarget().copy(normalizedScreenPoint = NormalizedPoint(0.1, 0.2))
+        backend.gestureResults.add(false)
+        backend.gestureResults.add(true)
+        val failed = router(backend).execute(AccessibilityCommand.Click(target))
+        assertEquals(AccessibilityErrorCode.GESTURE_FAILED, (failed as AccessibilityResult.Failure).error.code)
+        assertEquals(1, backend.dispatchedGestures.size)
+        assertEquals(target.packageName, backend.lastExpectedPackage)
+        router(backend).execute(AccessibilityCommand.MultiTap(target = target))
+        assertEquals(2, backend.dispatchedGestures.size)
+        assertEquals(target.packageName, backend.lastExpectedPackage)
+    }
+
+    @Test
+    fun `virtual display rejects device wide effects before lookup`() {
+        val backend = FakeActionBackend(displayId = 4)
+        val router = router(backend)
+        val commands = GlobalAction.entries.map { AccessibilityCommand.Navigate(it) } +
+            listOf(
+                AccessibilityCommand.PressKey(DeviceKey.MOVE_HOME),
+                AccessibilityCommand.ImeShow,
+                AccessibilityCommand.ClipboardSet("test"),
+                AccessibilityCommand.PerformNodeAction(selectorTarget(), NodeAction.PASTE),
+            ) + ClipboardOperation.entries.map { AccessibilityCommand.Clipboard(selectorTarget(), it) }
+        for (command in commands) {
+            val result = router.execute(command) as AccessibilityResult.Failure
+            assertEquals(AccessibilityErrorCode.ACTION_NOT_SUPPORTED, result.error.code)
+        }
+        assertEquals(0, backend.validations)
+        assertEquals(0, backend.openSessionCount)
+        assertTrue(backend.performedGlobalActions.isEmpty())
+        assertEquals(null, backend.writtenClipboard)
+        assertEquals(0, backend.focusInputCalls)
+    }
+
+    @Test
+    fun `a committed click stays successful when the window closes or switches packages`() {
+        for (display in listOf(0, 4)) {
+            for (change in listOf(AccessibilityErrorCode.WINDOW_UNAVAILABLE, AccessibilityErrorCode.PACKAGE_NOT_ALLOWED)) {
+                val backend = FakeActionBackend(displayId = display).apply {
+                    nodeActionResult = true
+                    afterClickFailure = change
+                }
+                val result = router(backend).execute(AccessibilityCommand.Click(selectorTarget()))
+                assertEquals(ActionRoute.NODE_ACTION, result.execution().route)
+                assertEquals(1, backend.validations)
+                assertEquals(1, backend.openSessionCount)
+                assertEquals(listOf(NodeAction.CLICK), backend.performedNodeActions)
+                assertTrue(backend.dispatchedGestures.isEmpty())
+            }
+        }
+    }
+
     @Test
     fun `tap rejects duration outside typed action bounds BitsUT`() {
         val backend = FakeActionBackend()
@@ -372,7 +429,11 @@ class AccessibilityActionRouterTest {
 
     private inner class FakeActionBackend(
         private val root: UiNodeSnapshot = backendRoot(),
+        override val displayId: Int? = null,
     ) : AccessibilityActionBackend {
+        var validations = 0
+        // 模拟已接受的点击使当前窗口消失或切换到未授权包，后续观察才会见到该变化。
+        var afterClickFailure: AccessibilityErrorCode? = null
         var openSessionCount = 0
         var nodeActionResult = false
         var globalActionResult = false
@@ -395,8 +456,12 @@ class AccessibilityActionRouterTest {
         val performedGlobalActions = mutableListOf<GlobalAction>()
         val dispatchedGestures = mutableListOf<Gesture>()
 
-        override fun validateTarget(expectedPackage: String?): AccessibilityResult<Unit> =
-            if (expectedPackage == null || expectedPackage == root.packageName) {
+        override fun validateTarget(expectedPackage: String?): AccessibilityResult<Unit> {
+            validations++
+            if (NodeAction.CLICK in performedNodeActions) {
+                afterClickFailure?.let { return AccessibilityResult.Failure(it, "Window changed") }
+            }
+            return if (expectedPackage == null || expectedPackage == root.packageName) {
                 AccessibilityResult.Success(Unit)
             } else {
                 AccessibilityResult.Failure(
@@ -404,6 +469,7 @@ class AccessibilityActionRouterTest {
                     message = "Package is not allowed",
                 )
             }
+        }
 
         override fun openNodeSession(
             expectedPackage: String?,

@@ -5,7 +5,6 @@ package dev.aiauto.android.accessibility
  */
 
 import android.accessibilityservice.AccessibilityService
-import android.app.KeyguardManager
 import android.content.SharedPreferences
 import android.os.Build
 import android.view.accessibility.AccessibilityEvent
@@ -24,8 +23,6 @@ import dev.aiauto.android.accessibility.model.UiWindowSnapshot
 import dev.aiauto.android.accessibility.selector.SelectorMatcher
 import dev.aiauto.android.accessibility.settings.AccessibilitySettingsRepository
 import dev.aiauto.android.accessibility.snapshot.AccessibilitySnapshotter
-import dev.aiauto.android.accessibility.snapshot.WindowSnapshotter
-import dev.aiauto.android.accessibility.snapshot.selectDisplayWindows
 import dev.aiauto.android.accessibility.snapshot.recycleSafely
 import dev.aiauto.android.automation.recording.RecordingRuntime
 import dev.aiauto.android.automation.session.AutomationSessionRuntime
@@ -161,6 +158,21 @@ class AiAutomationAccessibilityService :
         return actionRouter.execute(command)
     }
 
+    /** 每次显式请求独占不可变的目标，避免并发请求和本地回放互相改变显示。 */
+    internal fun executeOnDisplay(
+        command: AccessibilityCommand,
+        displayId: Int,
+    ): AccessibilityResult<ActionExecution> {
+        val scopedBackend = AndroidAccessibilityBackend(
+            service = this,
+            settingsRepository = settingsRepository,
+            snapshotter = AccessibilitySnapshotter(),
+            userTouchMonitor = userTouchMonitor,
+            displayId = displayId,
+        )
+        return AccessibilityActionRouter(scopedBackend, SelectorMatcher()).execute(command)
+    }
+
     /**
      * 枚举当前可见窗口的快照，按 z 序从上到下。
      *
@@ -190,23 +202,8 @@ class AiAutomationAccessibilityService :
      * 凭据锁定时一律拒绝，包括操作员允许锁屏运行的虚拟屏：保持「锁屏即暂停」的既有边界，
      * 锁屏挂机只用取帧与坐标输入。
      */
-    internal fun displayWindowSnapshots(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> {
-        val keyguard = getSystemService(KeyguardManager::class.java)
-        if (keyguard?.isDeviceLocked == true) {
-            return AccessibilityResult.Failure(
-                code = AccessibilityErrorCode.DEVICE_LOCKED,
-                message = "The device is credential-locked; unlock it before reading the display",
-                retryable = true,
-            )
-        }
-        return when (val ready = backend.targetPackagesIfReady()) {
-            is AccessibilityResult.Failure -> ready
-            is AccessibilityResult.Success -> selectDisplayWindows(
-                WindowSnapshotter(AccessibilitySnapshotter()).snapshotDisplayWindows(this, displayId),
-                ready.value,
-            )
-        }
-    }
+    internal fun displayWindowSnapshots(displayId: Int): AccessibilityResult<List<UiWindowSnapshot>> =
+        backend.displayWindowSnapshots(displayId)
 
     /** 在指定显示的焦点输入框光标处插入文本；披露与目标包未就绪时拒绝。 */
     internal fun insertText(displayId: Int, text: String): AccessibilityResult<TextInsertion> =
@@ -308,6 +305,13 @@ object AccessibilityRuntime {
         expectedPackage: String? = null,
     ): AccessibilityResult<ActionExecution> =
         service?.execute(command, expectedPackage) ?: serviceDisabled()
+
+    /** 指定显示的请求不能降级到默认执行器。 */
+    fun executeOnDisplay(
+        command: AccessibilityCommand,
+        displayId: Int,
+    ): AccessibilityResult<ActionExecution> =
+        service?.executeOnDisplay(command, displayId) ?: serviceDisabled()
 
     /** 枚举当前可见窗口的快照，用于定位弹窗、输入法、分屏与画中画里的节点。 */
     fun windowSnapshots(

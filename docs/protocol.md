@@ -42,7 +42,7 @@ Schema 位于 [`../protocol/schema/v1/`](../protocol/schema/v1/)，运行限制�
 ### 虚拟显示 CLI 结果
 
 `display start/stop` 仅由操作员 CLI 提供；MCP 的 android_display_list/status/create/close
-提供独立风险门下的屏幕管理。观察的 screenshot/hierarchy/semantic、七类既有动作与等待/断言/滚动直到接受可选
+提供独立风险门下的屏幕管理。观察的 screenshot/hierarchy/semantic、七类直连动作、Bridge 选择器动作与文本写入、等待/断言/滚动直到接受可选
 displayId（CLI为--display）；0明确主屏且不查helper，正整数先核对归属。视觉候选与原子视觉动作只接受正整数。
 其它工具拒绝该参数。
 create 的 focus 枚举 isolated/steal，默认 isolated；list/status返回focus、focusIsolated。
@@ -192,18 +192,33 @@ token 过期、错误或被 App 撤销时，本地记录会在相应错误后清
 | ui.foreground | token | 已授权包的当前Activity/包名 |
 | ui.windows | token | 可见窗口及节点树，目标包与深度限制 |
 | ui.transientMessages | token | 已捕获Toast/通知，含eventTimeMs，支持toastsOnly |
-| action.execute | token | parser与无障碍路由实际支持的动作，非全部Schema类型 |
+| action.execute | token | action、idempotencyKey 和可选的同级 displayId，仅支持已接入解析器与无障碍路由的动作 |
 | text.insert | token | 在displayId指定显示的焦点输入框光标处插入Unicode文本（1..10000 UTF-8字节）；读不到原文时整框替换，回mode=insert/replace |
 | visual.action.execute | token+有效test-only授权 | 仅debug disposable emulator的attested原子视觉执行 |
 | recording.list | token | 脱敏摘要，不返回步骤/变量/secret |
 | recording.replay | token | 回放App私有脚本UUID，仍受本地策略 |
 
 当前hello能力按AndroidBridgeMethods.capabilities()逐项为：bridge.rpc、device.info、
-recording.list、ui.snapshot、ui.snapshot.displayId、ui.foreground、action.execute、action.gesture.composite、
+recording.list、ui.snapshot、ui.snapshot.displayId、ui.foreground、action.execute、action.execute.displayId、action.gesture.composite、
 action.node.extended、action.ime.show、action.text.editing、action.pressKey、action.global.extended、
 visual.action.execute、text.insert、recording.replay。ui.windows与ui.transientMessages现有方法，但没有
 各自同名的独立hello能力项；不可按方法名猜capability。无障碍/视觉/回放按实际可用性上报，
 visual.action.execute还要求授权的debug一次性模拟器；action.pressKey仅可靠发送MOVE_HOME/MOVE_END。
+
+### action.execute 的显示目标
+
+`params.displayId` 为 0..2147483647 的整数，禁止 null 和字符串。省略时保留原请求字节与路由。
+显式 0 只取主屏，正数只取指定显示。电脑端查 `device.info` 的 `action.execute.displayId`，
+不可用则返回 `CAPABILITY_MISSING`，不发动作。正数由电脑端在调用前后核对 displayd 归属，
+已关闭或未知编号报 `DISPLAY_NOT_FOUND`。App 提交前按目标显示筛选窗口、校验白名单、重取节点并绑定触摸归因。
+动作成功提交后，关窗、跳页或切换应用不会改变 App 的提交结果。回执不包含后续界面内容，效果须另行观察。
+提交前凭据锁定和非白名单回 `PERMISSION_DENIED`，虚拟屏的全局动作、按键、IME 与剪贴板回
+`CAPABILITY_UNAVAILABLE`。局域网握手不经过电脑端归属校验，认证后先查能力，显式 0 走共同处理器，
+正数因无法证明归属返回 `PERMISSION_DENIED`。P6 不提供归属列表。
+
+CLI 的 `--expect-generation` 与 MCP 的 `expectGeneration` 只在电脑端核对，不进入 RPC。
+带显示时按前缀重读同屏语义快照（s1-）或层级（h1-），不符报 `OBSERVATION_STALE`，不提交动作。
+语义代号不能省略显示，失败不得改派。示例见[按显示操作控件](virtual-display.md#按显示操作控件)。
 
 `recording.list` 直接读取 App 私有 `RecordingScriptStore`，桥启动后可用；它只返回
 `id`、`name`、`targetPackages`、`stepCount`、`createdAt` 和 `requirements`。
@@ -221,9 +236,9 @@ Schema v1 当前oneOf声明46种动作类型（以action.schema.json为准），
 | app.stop | CLI可；MCP拒绝 | 否 | AI风险策略阻断 |
 | ui.click | 直连无选择器；MCP用android_bridge_action | 是 | 语义执行 |
 | ui.longClick | 两者可按坐标；MCP语义长按另走Bridge工具 | 是，按选择器 | AI/回放可按对应受控路径执行 |
-| ui.tap / ui.swipe | 两者可按坐标 | 是 | AI视觉路径要求有效授权 |
+| ui.tap / ui.swipe | 两者可按坐标 | 显式 displayId 按 v1 整像素解析。省略时沿用原解析器，普通像素请求会因缺少 visualTarget 被拒 | AI视觉路径要求有效授权 |
 | ui.setText | 两者受限ASCII；Unicode用Bridge专用工具 | 非敏感字面量 | 回放可临时解析secretRef |
-| ui.scroll | 两者可；无displayId | 是 | 可用，不代表scrollUntil事件回放已全部接线 |
+| ui.scroll | 两者可指定显示 | 是 | 可用，不代表scrollUntil事件回放已全部接线 |
 | ui.back / home / recents | 直连白名单key；MCP同样 | 是 | AI的home/recents被策略阻断 |
 | ui.wait / ui.assert | CLI check wait/assert、MCP专用工具 | 否 | AI/回放条件路径，须按各自判据子集使用 |
 | ui.scrollUntil | CLI check scroll-until、MCP android_scroll_until | 否 | 不能据公共Schema推定AI/回放支持 |
@@ -342,8 +357,8 @@ android_screen_record，不是脚本列表或回放。
 
 直连动作、四种语义Bridge动作（ui.click/longClick/scrollIntoView/nodeAction）、文件传输
 和虚拟屏管理各守独立风险门；原子视觉动作另外校验有效授权/attestation。ui.setText的
-Unicode入口是android_bridge_set_text，ime.show只承诺聚焦。虚拟屏目标仅接已列七类
-直连动作、三类观察、判据和视觉工具，不能通过displayId扩张任何门的准入标准。
+Unicode入口是android_bridge_set_text，ime.show只承诺聚焦。android_bridge_action 和
+android_bridge_set_text 均可带 displayId 与 expectGeneration，不扩大动作白名单。
 
 MCP无doctor、Wi-Fi配对/连接、Bridge open/info/close、helper启停、权限授予或任意shell。
 CLI bridge action并未整体透传给模型；MCP仅给经过独立门批准的语义子集。只读视觉候选
