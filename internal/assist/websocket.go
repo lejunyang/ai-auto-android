@@ -25,6 +25,10 @@ const (
 	wsPing     = 9
 	wsPong     = 10
 	maxMessage = 64 * 1024
+
+	// 关闭收尾同时限时、限量，避免客户端靠一直发送或一直不断开占住连接。
+	closeDrainTime  = time.Second
+	closeDrainBytes = 1024 * 1024
 )
 
 type wsConn struct {
@@ -218,8 +222,19 @@ func (c *wsConn) writeFrame(op byte, data []byte) error {
 	return err
 }
 
+// closeWith 发出关闭帧，再有限度地读掉客户端剩余数据，之后由调用方关闭连接。
+// 接收缓冲区还有未读数据时关闭 TCP 会发出 RST，Windows 客户端会因此丢掉已收到的关闭帧，
+// 看不到关闭原因。时限是整段收尾的绝对期限，客户端零星发送不会让它顺延。
 func (c *wsConn) closeWith(code uint16) {
 	var data [2]byte
 	binary.BigEndian.PutUint16(data[:], code)
-	_ = c.writeFrame(wsClose, data[:])
+	if c.writeFrame(wsClose, data[:]) != nil {
+		return
+	}
+	// 半关闭让客户端立刻看到流结束并主动断开，正常情况下不必等满时限。
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		_ = half.CloseWrite()
+	}
+	_ = c.SetReadDeadline(time.Now().Add(closeDrainTime))
+	_, _ = io.CopyN(io.Discard, c.reader, closeDrainBytes)
 }

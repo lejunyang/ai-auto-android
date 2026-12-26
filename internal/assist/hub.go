@@ -112,10 +112,15 @@ func (h *hub) shutdown() {
 }
 
 func (v *viewer) stop() {
-	v.closed = true
+	v.retire()
 	if v.conn != nil {
 		_ = v.conn.Close()
 	}
+}
+
+// retire 让发送协程退出但不关闭连接，供读取方继续完成关闭握手。
+func (v *viewer) retire() {
+	v.closed = true
 	notify(v.wake)
 }
 
@@ -218,10 +223,11 @@ func (h *hub) join(v *viewer) bool {
 	return true
 }
 
+// leave 立即收回查看者的控制权和媒体，连接由调用方关闭。
 func (h *hub) leave(v *viewer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	v.stop()
+	v.retire()
 	h.clearInputs(v)
 	delete(h.viewers, v)
 	notify(h.audioWake)
@@ -249,7 +255,6 @@ func (h *hub) changeHolder(v *viewer) {
 }
 
 func (h *hub) writeViewer(v *viewer) {
-	defer v.conn.Close()
 	for {
 		h.mu.Lock()
 		if v.closed {
@@ -266,6 +271,8 @@ func (h *hub) writeViewer(v *viewer) {
 		v.queue = v.queue[1:]
 		h.mu.Unlock()
 		if err := v.conn.writeFrame(item.op, item.data); err != nil {
+			// 写失败时关闭连接，让阻塞在读取上的处理协程退出。
+			_ = v.conn.Close()
 			return
 		}
 	}

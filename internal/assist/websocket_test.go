@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lejunyang/ai-auto-android/internal/adb"
@@ -95,11 +96,17 @@ func maskedFrame(first byte, payload []byte) []byte {
 
 func testHTTP(t *testing.T) *httptest.Server {
 	t.Helper()
+	_, server := testHTTPHub(t, context.Background())
+	return server
+}
+
+func testHTTPHub(t *testing.T, ctx context.Context) (*hub, *httptest.Server) {
+	t.Helper()
 	options, _ := ParseOptions([]string{"--device", "TEST", "--max-viewers", "1"})
-	h := newHub(context.Background(), options, nil, deviceInfo{Serial: "TEST"}, adb.PrimaryDisplay{Width: 10, Height: 20}, io.Discard)
+	h := newHub(ctx, options, nil, deviceInfo{Serial: "TEST"}, adb.PrimaryDisplay{Width: 10, Height: 20}, io.Discard)
 	server := httptest.NewServer(h.handler("abc123"))
 	t.Cleanup(server.Close)
-	return server
+	return h, server
 }
 
 func TestHTTPAuthenticationAndHeaders(t *testing.T) {
@@ -201,6 +208,98 @@ func TestWebSocketRejectsBadClientFrames(t *testing.T) {
 				t.Fatalf("close %d %x", op, payload)
 			}
 		})
+	}
+}
+
+// 回归：服务端带着未读数据关闭会发 RST，Windows 客户端随之丢掉关闭帧。
+// 客户端故意晚读，让服务端有足够时间先关闭，不依赖竞态碰运气复现。
+func TestWebSocketCloseFrameSurvivesUnreadData(t *testing.T) {
+	server := testHTTP(t)
+	conn, r, _ := connectWS(t, server.URL+"/ws?token=abc123")
+	serverFrame(t, r)
+	serverFrame(t, r)
+	if _, err := conn.Write(maskedFrame(0x81, make([]byte, 4*maxMessage))); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if op, payload := serverFrame(t, r); op != wsClose || binary.BigEndian.Uint16(payload) != 1009 {
+		t.Fatalf("close %d %x", op, payload)
+	}
+	if _, err := r.ReadByte(); err != io.EOF {
+		t.Fatalf("after close frame: %v", err)
+	}
+}
+
+// 恶意客户端既不断开也不停发时，收尾必须受绝对时限和字节上限约束。
+func TestWebSocketCloseDrainIsBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		chunk int
+		pause time.Duration
+		took  time.Duration
+	}{
+		{"silent", 0, 0, closeDrainTime},
+		{"trickle", 1, closeDrainTime / 10, closeDrainTime},
+		{"flood", 32 * 1024, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				left, right := net.Pipe()
+				defer right.Close()
+				sent := make(chan int, 1)
+				go func() {
+					total := 0
+					defer func() { sent <- total }()
+					serverFrame(t, right)
+					for tc.chunk > 0 {
+						n, err := right.Write(make([]byte, tc.chunk))
+						total += n
+						if err != nil {
+							return
+						}
+						time.Sleep(tc.pause)
+					}
+				}()
+				c := &wsConn{Conn: left, reader: bufio.NewReader(left)}
+				start := time.Now()
+				c.closeWith(1009)
+				if took := time.Since(start); took != tc.took {
+					t.Fatalf("drain took %v, want %v", took, tc.took)
+				}
+				_ = left.Close()
+				if total := <-sent; total > closeDrainBytes+c.reader.Size() {
+					t.Fatalf("drained %d bytes", total)
+				}
+			})
+		})
+	}
+}
+
+// 收尾期间查看者已失去控制权，会话结束时也不必等满收尾时限。
+func TestWebSocketCloseDrainReleasesViewerAndStopsWithSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h, server := testHTTPHub(t, ctx)
+	conn, r, _ := connectWS(t, server.URL+"/ws?token=abc123")
+	serverFrame(t, r)
+	serverFrame(t, r)
+	if _, err := conn.Write([]byte{0x81, 1, 'x'}); err != nil {
+		t.Fatal(err)
+	}
+	if op, _ := serverFrame(t, r); op != wsClose {
+		t.Fatalf("close %d", op)
+	}
+	h.mu.Lock()
+	viewers, holder, reserved := len(h.viewers), h.holder, h.reserved
+	h.mu.Unlock()
+	if viewers != 0 || holder != nil || reserved != 1 {
+		t.Fatalf("draining viewer still active: %d %v %d", viewers, holder, reserved)
+	}
+	start := time.Now()
+	cancel()
+	h.shutdown()
+	if took := time.Since(start); took > closeDrainTime/2 {
+		t.Fatalf("shutdown waited %v for the drain", took)
 	}
 }
 

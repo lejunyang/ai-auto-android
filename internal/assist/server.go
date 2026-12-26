@@ -331,17 +331,24 @@ func (h *hub) handler(token string) http.Handler {
 			defer close(writerDone)
 			h.writeViewer(v)
 		}()
+		var protocolErr wsError
 		defer func() {
 			h.leave(v)
+			if protocolErr == 0 {
+				_ = conn.Close()
+				<-writerDone
+				return
+			}
+			// 查看者已离开 hub，shutdown 不会再替它关连接，改由会话结束打断下面的等待。
+			defer context.AfterFunc(h.ctx, func() { _ = conn.Close() })()
+			// 先等发送协程退出：它在关闭帧之后写入会失败并直接关连接，打断收尾。
 			<-writerDone
+			conn.closeWith(uint16(protocolErr))
 		}()
 		for {
 			op, data, err := conn.readMessage()
 			if err != nil {
-				var protocolErr wsError
-				if errors.As(err, &protocolErr) {
-					conn.closeWith(uint16(protocolErr))
-				}
+				_ = errors.As(err, &protocolErr)
 				return
 			}
 			h.receive(v, op, data, time.Now())
