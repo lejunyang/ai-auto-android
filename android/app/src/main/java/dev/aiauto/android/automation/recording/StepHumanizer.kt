@@ -49,6 +49,12 @@ object StepHumanizer {
             "ui.wait" -> describeWait(action.params, packageLabel)
             "ui.assert" -> "断言界面状态"
             "task.finish" -> "结束任务"
+            RECORDING_GAP_ACTION -> when (val event = step.gapEvent()) {
+                in SYSTEM_GAP_LABELS -> "脚本不支持的系统操作：${SYSTEM_GAP_LABELS[event]}"
+                "longClick" -> "这里有一步没录到：长按"
+                "setText" -> "这里有一步没录到：输入文本"
+                else -> "这里有一步没录到：点击"
+            }
             else -> "执行 ${action.type}"
         }
     }

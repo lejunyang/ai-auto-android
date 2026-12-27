@@ -138,7 +138,7 @@ class AndroidReplayGateway(
                 message = error.message,
             )
         }
-        return if (displayId == null) AccessibilityRuntime.execute(command)
+        return if (displayId == null) AccessibilityRuntime.executeReplay(command)
         else AccessibilityRuntime.executeOnDisplay(command, displayId)
     }
 }
@@ -147,6 +147,13 @@ class AndroidReplayGateway(
 private fun AccessibilityResult.Failure.isWindowTransition(): Boolean =
     error.code == AccessibilityErrorCode.WINDOW_UNAVAILABLE ||
         error.code == AccessibilityErrorCode.PACKAGE_NOT_ALLOWED
+
+/**
+ * 只有目标在提交前丢失才能重试，这些错误都在动作路由调用平台之前返回。
+ * 平台拒绝、取消或超时不能证明控件没收到动作，一律不重发。
+ */
+private fun AccessibilityResult.Failure.isBeforeSubmission(): Boolean =
+    isWindowTransition() || error.code == AccessibilityErrorCode.SELECTOR_NOT_FOUND
 
 class ConditionWaiter(
     private val gateway: ReplayGateway,
@@ -164,7 +171,7 @@ class ConditionWaiter(
         do {
             val root = when (val snapshot = gateway.snapshotForReplay(targetPackages)) {
                 is AccessibilityResult.Failure -> {
-                    if (gateway.displayId == null || !snapshot.isWindowTransition()) return snapshot
+                    if (!snapshot.isWindowTransition()) return snapshot
                     // 空窗口既不能满足 notExists，也不能计作 UI 稳定时间。
                     previousFingerprint = null
                     stableSince = null
@@ -287,26 +294,57 @@ class ReplayEngine(
     ): ReplayReport {
         require(script.schemaVersion == RECORDING_SCHEMA_VERSION)
         val startedAt = time.nowMs()
+        fun reject(step: RecordedStep, code: String, message: String) = ReplayReport(
+            scriptId = script.id,
+            startedAtMs = startedAt,
+            finishedAtMs = time.nowMs(),
+            succeeded = false,
+            requiresIntervention = false,
+            steps = listOf(failure(step, 0, code, message)),
+        )
+        // 停用的步骤视同不在脚本里：不参与任何预检，也不读取它的 secret 或申请视觉授权。
+        val enabledSteps = script.steps.filter(RecordedStep::enabled)
+        if (enabledSteps.isEmpty() && script.steps.isNotEmpty()) {
+            // 什么都没执行时不能报告回放完成。
+            return ReplayReport(
+                scriptId = script.id,
+                startedAtMs = startedAt,
+                finishedAtMs = time.nowMs(),
+                succeeded = false,
+                requiresIntervention = false,
+                steps = script.steps.map {
+                    skipped(it).copy(
+                        errorCode = "NO_ENABLED_STEPS",
+                        message = "Every step is disabled, so nothing was replayed",
+                    )
+                },
+            )
+        }
+        // 已知缺步的脚本不能执行前半段再停在半路，也不能自行跳过缺口；停用缺口由用户决定。
+        val gap = script.steps.indexOfFirst { it.enabled && it.isGap() }
+        if (gap >= 0) {
+            val event = script.steps[gap].gapEvent()
+            val message = if (event in SYSTEM_GAP_LABELS) {
+                "Step ${gap + 1} marks a system action ($event) that scripts cannot replay. " +
+                    "Disable or delete the marker if it is not needed"
+            } else {
+                "Step ${gap + 1} was not recorded. Record it again, or disable or delete the marker if it is not needed"
+            }
+            return reject(script.steps[gap], "STEP_NOT_RECORDED", message)
+        }
         // 在读取 secret、申请视觉授权或执行任何前缀之前审查完整脚本。新动作默认不可定向。
         if ((gateway.displayId ?: 0) > 0) {
-            val index = script.steps.indexOfFirst { !it.supportsVirtualDisplay() }
+            val index = script.steps.indexOfFirst { it.enabled && !it.supportsVirtualDisplay() }
             if (index >= 0) {
                 val step = script.steps[index]
                 val reason = "Step ${index + 1} (${step.action.type}) cannot target a virtual display"
-                return ReplayReport(
-                    scriptId = script.id,
-                    startedAtMs = startedAt,
-                    finishedAtMs = time.nowMs(),
-                    succeeded = false,
-                    requiresIntervention = false,
-                    steps = listOf(failure(step, 0, "CAPABILITY_UNAVAILABLE", reason)),
-                )
+                return reject(step, "CAPABILITY_UNAVAILABLE", reason)
             }
         }
         val results = mutableListOf<ReplayStepResult>()
         var requiresIntervention = false
         val targetPackages = script.targetPackages.toSet()
-        val visualStepIds = script.steps
+        val visualStepIds = enabledSteps
             .filter { it.provenance in EXPLICIT_VISUAL_PROVENANCE }
             .map(RecordedStep::id)
             .toSet()
@@ -342,8 +380,14 @@ class ReplayEngine(
         } ?: true
 
         try {
-            for (step in script.steps) {
-                val result = replayStep(
+            // 上一个执行的步骤若离开了目标应用，记下它，后一步失败时才能说清原因。
+            var leavingStep: Int? = null
+            for ((index, step) in script.steps.withIndex()) {
+                if (!step.enabled) {
+                    results += skipped(step)
+                    continue
+                }
+                val replayed = replayStep(
                     step = step,
                     environment = script.environment,
                     targetPackages = targetPackages,
@@ -351,6 +395,8 @@ class ReplayEngine(
                     visualRun = visualRun,
                     visualRunReady = visualRunReady,
                 )
+                val result = leavingStep?.let { explainMissingTarget(replayed, it, script, targetPackages) } ?: replayed
+                leavingStep = index.takeIf { step.action.type in TARGET_LEAVING_ACTIONS }
                 results += result
                 if (result.status == ReplayStepStatus.FAILED) {
                     requiresIntervention = step.failurePolicy == "requestIntervention"
@@ -367,7 +413,7 @@ class ReplayEngine(
             startedAtMs = startedAt,
             finishedAtMs = time.nowMs(),
             succeeded = results.size == script.steps.size &&
-                results.all { it.status == ReplayStepStatus.SUCCEEDED },
+                results.none { it.status == ReplayStepStatus.FAILED },
             requiresIntervention = requiresIntervention,
             steps = results,
         )
@@ -521,14 +567,12 @@ class ReplayEngine(
             ?.contentOrNull
         val semanticTarget = semanticTarget(resolved)
 
-        if (gateway.displayId != null) {
-            step.waitBefore?.let { predicate ->
-                when (val before = waiter.await(predicate, targetPackages)) {
-                    is AccessibilityResult.Failure ->
-                        return failure(step, 0, before.error.code.name, before.error.message)
-                    is AccessibilityResult.Success -> if (!before.value) {
-                        return failure(step, 0, "CONDITION_TIMEOUT", "The pre-action condition timed out")
-                    }
+        step.waitBefore?.let { predicate ->
+            when (val before = waiter.await(predicate, targetPackages)) {
+                is AccessibilityResult.Failure ->
+                    return failure(step, 0, before.error.code.name, before.error.message)
+                is AccessibilityResult.Success -> if (!before.value) {
+                    return failure(step, 0, "CONDITION_TIMEOUT", "The pre-action condition timed out")
                 }
             }
         }
@@ -575,39 +619,31 @@ class ReplayEngine(
                         route = execution.value.route.name,
                         matchScore = execution.value.matchScore,
                     )
-                    val predicate = step.waitAfter ?: return submitted
-                    when (val waited = waiter.await(predicate, targetPackages)) {
-                        is AccessibilityResult.Failure -> {
-                            val error = waited.error
-                            if (gateway.displayId == null) {
-                                return failure(step, attempts, error.code.name, error.message)
-                            }
-                            return submitted.copy(
-                                status = ReplayStepStatus.FAILED,
-                                errorCode = error.code.name,
-                                message = "Action submitted. ${error.message}",
-                            )
-                        }
-                        is AccessibilityResult.Success -> {
-                            if (waited.value) return submitted
-                            // 定屏后置验证失败时保留提交回执，不能再发动作。旧入口保持原重试策略。
-                            if (gateway.displayId != null) return submitted.copy(
-                                status = ReplayStepStatus.FAILED,
-                                errorCode = "CONDITION_TIMEOUT",
-                                message = "Action submitted. The post-action condition timed out",
-                            )
-                            lastFailure = AccessibilityError(
-                                code = AccessibilityErrorCode.ACTION_FAILED,
-                                message = "The post-action condition timed out",
-                                retryable = true,
-                            )
-                        }
+                    val leaving = step.action.type in TARGET_LEAVING_ACTIONS
+                    // 旧脚本给离开动作也录了默认的稳定等待，它在目标应用之外永远不成立，这里不采用。
+                    val predicate = step.waitAfter?.takeUnless { leaving && it.kind == "uiStable" }
+                    if (predicate == null) {
+                        if (leaving) awaitDeparture(root.packageName, targetPackages)
+                        return submitted
+                    }
+                    // 动作已经提交，后置验证失败时只保留回执，不能再发一次。
+                    return when (val waited = waiter.await(predicate, targetPackages)) {
+                        is AccessibilityResult.Failure -> submitted.copy(
+                            status = ReplayStepStatus.FAILED,
+                            errorCode = waited.error.code.name,
+                            message = "Action submitted. ${waited.error.message}",
+                        )
+
+                        is AccessibilityResult.Success -> if (waited.value) submitted else submitted.copy(
+                            status = ReplayStepStatus.FAILED,
+                            errorCode = "CONDITION_TIMEOUT",
+                            message = "Action submitted. The post-action condition timed out",
+                        )
                     }
                 }
 
                 is AccessibilityResult.Failure -> {
-                    // 定屏动作失败时无法证明尚未触发平台副作用，不重复提交。
-                    if (gateway.displayId != null) {
+                    if (!execution.isBeforeSubmission()) {
                         return failure(step, attempts, execution.error.code.name, execution.error.message)
                     }
                     lastFailure = execution.error
@@ -626,13 +662,15 @@ class ReplayEngine(
         )
     }
 
-    /** 同一应用跳页期间旧根可能仍可读，等下一步选择器出现后才提交给任务一的动作路由。 */
+    /**
+     * 同一应用跳页期间旧根可能仍可读，上一动作的触摸归因也可能还没结束。
+     * 两者都就绪后才提交，最多等 2 秒；默认与定屏回放共用这一规则。
+     */
     private fun snapshotBeforeAction(
         packages: Set<String>,
         expected: String?,
         target: NodeTarget?,
     ): AccessibilityResult<UiNodeSnapshot> {
-        if (gateway.displayId == null) return gateway.snapshotForReplay(packages, expected)
         val deadline = time.nowMs() + TRANSITION_TIMEOUT_MS
         while (true) {
             val snapshot = gateway.snapshotForReplay(packages, expected)
@@ -652,6 +690,39 @@ class ReplayEngine(
             if (remaining <= 0) return snapshot
             time.sleep(minOf(100L, remaining))
         }
+    }
+
+    /**
+     * 系统接受离开动作后，原应用还会短暂留在前台。等它离开再继续，避免后一步提交到正在退出的界面。
+     * 目标本身就是桌面时不会离开，最多等 2 秒，之后仍由后一步自己的前台检查把关。
+     */
+    private fun awaitDeparture(from: String?, packages: Set<String>) {
+        val deadline = time.nowMs() + TRANSITION_TIMEOUT_MS
+        while (true) {
+            val snapshot = gateway.snapshotForReplay(packages)
+            if (snapshot !is AccessibilityResult.Success || snapshot.value.packageName != from) return
+            val remaining = deadline - time.nowMs()
+            if (remaining <= 0) return
+            time.sleep(minOf(100L, remaining))
+        }
+    }
+
+    /** 离开后的下一步没有提交，且目标应用仍不在前台时，用离开的步骤解释失败；其他失败保留原错误。 */
+    private fun explainMissingTarget(
+        result: ReplayStepResult,
+        leavingStep: Int,
+        script: AutomationScript,
+        packages: Set<String>,
+    ): ReplayStepResult? {
+        if (result.route != null || result.errorCode !in MISSING_TARGET_CODES) return null
+        val snapshot = gateway.snapshotForReplay(packages) as? AccessibilityResult.Failure ?: return null
+        if (!snapshot.isWindowTransition()) return null
+        val type = script.steps[leavingStep].action.type
+        return result.copy(
+            errorCode = "TARGET_APP_LEFT",
+            message = "Step ${leavingStep + 1} ($type) left the target app and it did not return to the foreground. " +
+                "Disable that step or make it the last one",
+        )
     }
 
     private fun resolveSecret(
@@ -709,6 +780,9 @@ class ReplayEngine(
         message = message,
     )
 
+    private fun skipped(step: RecordedStep): ReplayStepResult =
+        ReplayStepResult(stepId = step.id, status = ReplayStepStatus.SKIPPED, attempts = 0)
+
     private companion object {
         val EXPLICIT_VISUAL_PROVENANCE = setOf(
             RecordingProvenance.VISUAL,
@@ -722,6 +796,13 @@ class ReplayEngine(
             "ui.scroll",
         )
         const val TRANSITION_TIMEOUT_MS = 2_000L
+
+        /** 目标应用不在前台时，未提交的动作和等待可能返回的错误。 */
+        val MISSING_TARGET_CODES = setOf(
+            AccessibilityErrorCode.PACKAGE_NOT_ALLOWED.name,
+            AccessibilityErrorCode.WINDOW_UNAVAILABLE.name,
+            "CONDITION_TIMEOUT",
+        )
     }
 }
 

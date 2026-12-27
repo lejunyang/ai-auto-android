@@ -17,6 +17,7 @@ import androidx.lifecycle.viewModelScope
 import dev.aiauto.android.automation.recording.AndroidScriptEnvironmentProvider
 import dev.aiauto.android.automation.recording.AndroidReplayGateway
 import dev.aiauto.android.automation.recording.AutomationScript
+import dev.aiauto.android.automation.recording.RecordedStep
 import dev.aiauto.android.automation.recording.RecordingController
 import dev.aiauto.android.automation.recording.RecordingControllerState
 import dev.aiauto.android.automation.recording.RecordingCoordinator
@@ -327,8 +328,9 @@ class RecordingViewModel(
     }
 }
 
+/** 停用的步骤不会执行，不能要求用户为它输入密钥。 */
 internal fun requiredSecretRefs(script: AutomationScript): List<String> =
-    script.steps.mapNotNull { step ->
+    script.steps.filter(RecordedStep::enabled).mapNotNull { step ->
         step.action.params["secretRef"]?.jsonPrimitive?.contentOrNull
     }.distinct()
 

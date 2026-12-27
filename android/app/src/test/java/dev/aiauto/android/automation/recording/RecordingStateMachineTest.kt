@@ -62,6 +62,8 @@ class RecordingStateMachineTest {
             listOf("ui.back", "ui.home", "ui.recents"),
             machine.current().steps.map { it.action.type },
         )
+        // 离开目标应用后无法等它稳定，只有 Back 保留默认后置等待。
+        assertEquals(listOf("uiStable", null, null), machine.current().steps.map { it.waitAfter?.kind })
     }
 
     @Test
@@ -121,6 +123,20 @@ class RecordingStateMachineTest {
 
         assertEquals(1, machine.current().variables.size)
         assertTrue("secretRef" in machine.current().steps.single().action.params)
+    }
+
+    @Test
+    fun `separate lost clicks stay separate while lost typing is one gap`() {
+        machine.start("Gaps", setOf("com.example"))
+        for (time in listOf(1_100L, 2_100L)) machine.accept(click(time).copy(source = null))
+        for (time in listOf(3_100L, 4_100L)) machine.accept(textChanged("a", time).copy(source = null))
+        // 关窗时列表自己的滚动不是用户步骤，来源失效后继续忽略。
+        machine.accept(click(5_100L).copy(type = RecordingEventType.SCROLLED, source = null))
+
+        assertEquals(
+            listOf("click", "click", "setText"),
+            machine.current().steps.map { it.action.params["event"].toString().trim('"') },
+        )
     }
 
     @Test

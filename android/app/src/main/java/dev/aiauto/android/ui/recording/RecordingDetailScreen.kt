@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 
 import dev.aiauto.android.R
 import dev.aiauto.android.automation.recording.AutomationScript
+import dev.aiauto.android.automation.recording.RecordedStep
 import dev.aiauto.android.automation.recording.ReplayReport
 import dev.aiauto.android.automation.recording.ReplayStepStatus
 import dev.aiauto.android.ui.components.ScreenScaffold
@@ -69,6 +70,7 @@ fun RecordingDetailScreen(
                 text = stringResource(R.string.recording_step_count, script.steps.size),
                 style = MaterialTheme.typography.titleMedium,
             )
+            RecordingGapNotice(script.steps)
             if (requiredSecretRefs.isNotEmpty()) {
                 Card {
                     Text(
@@ -125,7 +127,7 @@ fun RecordingDetailScreen(
                 Text(text = message, color = MaterialTheme.colorScheme.error)
             }
             replayReport?.let { report ->
-                ReplayReportCard(report)
+                ReplayReportCard(report, script.steps)
             }
             Text(
                 text = stringResource(R.string.recording_all_steps),
@@ -157,7 +159,7 @@ fun RecordingDetailScreen(
 }
 
 @Composable
-private fun ReplayReportCard(report: ReplayReport) {
+private fun ReplayReportCard(report: ReplayReport, scriptSteps: List<RecordedStep>) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -188,13 +190,15 @@ private fun ReplayReportCard(report: ReplayReport) {
                 )
             }
             report.steps.forEachIndexed { index, step ->
+                // 预检拒绝时报告只有出问题的那一步，序号要按它在脚本里的位置显示。
+                val number = (scriptSteps.indexOfFirst { it.id == step.stepId }.takeIf { it >= 0 } ?: index) + 1
                 val status = when (step.status) {
                     ReplayStepStatus.SUCCEEDED -> "OK"
                     ReplayStepStatus.FAILED -> "FAILED"
-                    ReplayStepStatus.SKIPPED -> "SKIPPED"
+                    ReplayStepStatus.SKIPPED -> stringResource(R.string.recording_replay_step_skipped)
                 }
                 Text(
-                    text = "${index + 1}. $status · ${step.route.orEmpty()} · " +
+                    text = "$number. $status · ${step.route.orEmpty()} · " +
                         "${step.errorCode.orEmpty()}",
                     style = MaterialTheme.typography.bodySmall,
                 )

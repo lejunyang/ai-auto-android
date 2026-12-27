@@ -9,6 +9,7 @@ import java.util.UUID
 
 import dev.aiauto.android.accessibility.model.GlobalAction
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 class RecordingStateMachine(
     private val eventMapper: RecordingEventMapper = RecordingEventMapper(),
@@ -86,30 +87,24 @@ class RecordingStateMachine(
         if (draft.status != RecordingStatus.RECORDING || draft.steps.size >= MAX_STEPS) {
             return draft
         }
-        val type = when (action) {
-            GlobalAction.BACK -> "ui.back"
-            GlobalAction.HOME -> "ui.home"
-            GlobalAction.RECENTS -> "ui.recents"
-            GlobalAction.NOTIFICATIONS -> "ui.notifications"
-            GlobalAction.QUICK_SETTINGS -> "ui.quickSettings"
-            GlobalAction.LOCK_SCREEN -> "ui.lockScreen"
-            GlobalAction.TAKE_SCREENSHOT -> "ui.takeScreenshot"
-            GlobalAction.POWER_DIALOG -> "ui.powerDialog"
-            GlobalAction.DISMISS_NOTIFICATION_SHADE -> "ui.dismissNotificationShade"
-            // 快捷键帮助面板目前无法执行（见 AndroidAccessibilityBackend 的说明），
-            // 因此不会被录制到；给它一个类型名只是为了让 when 保持穷尽。
-            GlobalAction.KEYBOARD_SHORTCUTS -> "ui.keyboardShortcuts"
+        fun step(type: String) = RecordedAction(type, JsonObject(emptyMap()))
+        fun marker(event: String) =
+            RecordedAction(RECORDING_GAP_ACTION, JsonObject(mapOf("event" to JsonPrimitive(event))))
+        // 不支持的系统操作也要留下标记：静默丢弃会让用户以为脚本完整，写成动作则整段录制无法保存。
+        val recorded = when (action) {
+            GlobalAction.BACK -> step("ui.back")
+            GlobalAction.HOME -> step("ui.home")
+            GlobalAction.RECENTS -> step("ui.recents")
+            GlobalAction.NOTIFICATIONS -> marker("notifications")
+            GlobalAction.QUICK_SETTINGS -> marker("quickSettings")
+            GlobalAction.LOCK_SCREEN -> marker("lockScreen")
+            GlobalAction.TAKE_SCREENSHOT -> marker("takeScreenshot")
+            GlobalAction.POWER_DIALOG -> marker("powerDialog")
+            GlobalAction.DISMISS_NOTIFICATION_SHADE -> marker("dismissNotificationShade")
+            // 目前无法执行（见 AndroidAccessibilityBackend 的说明），列出只为保持 when 穷尽。
+            GlobalAction.KEYBOARD_SHORTCUTS -> marker("keyboardShortcuts")
         }
-        val now = clockMs()
-        return append(
-            mapped = MappedRecordingAction(
-                action = RecordedAction(
-                    type = type,
-                    params = JsonObject(emptyMap()),
-                ),
-            ),
-            eventTimeMs = now,
-        )
+        return append(mapped = MappedRecordingAction(action = recorded), eventTimeMs = clockMs())
     }
 
     @Synchronized
@@ -163,6 +158,11 @@ class RecordingStateMachine(
             return draft
         }
 
+        // 一次输入会产生多个文本事件，来源失效时只算一处缺口；点击则逐次保留。
+        if (mapped.action.type == RECORDING_GAP_ACTION && draft.steps.lastOrNull()?.action == mapped.action &&
+            mapped.action.params["event"] == JsonPrimitive("setText")
+        ) return draft
+
         // wait 噪声去重：ui.wait 与上一个 ui.wait 包名相同时跳过；首个 wait 也跳过（录制开始即记等待噪声）。
         if (mapped.action.type == "ui.wait") {
             val prev = draft.steps.lastOrNull()
@@ -195,7 +195,7 @@ class RecordingStateMachine(
     }
 
     private fun RecordedAction.defaultWaitAfter(): RecordedPredicate? =
-        if (type == "ui.wait") null else stableWait()
+        if (type == "ui.wait" || type == RECORDING_GAP_ACTION || type in TARGET_LEAVING_ACTIONS) null else stableWait()
 
     private fun stableWait(): RecordedPredicate = RecordedPredicate(
         kind = "uiStable",

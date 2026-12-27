@@ -113,6 +113,18 @@ class StepHumanizerTest {
     }
 
     @Test
+    fun `没录到的步骤直接说明缺了什么`() {
+        fun gap(event: String) = StepHumanizer.humanize(
+            RecordedStep("1", action = RecordedAction("recording.gap", buildJsonObject { put("event", event) })),
+        )
+        assertEquals("这里有一步没录到：点击", gap("click"))
+        assertEquals("这里有一步没录到：长按", gap("longClick"))
+        assertEquals("这里有一步没录到：输入文本", gap("setText"))
+        assertEquals("脚本不支持的系统操作：打开通知栏", gap("notifications"))
+        assertEquals("脚本不支持的系统操作：锁屏", gap("lockScreen"))
+    }
+
+    @Test
     fun `techBadge 优先 contentDescription`() {
         val step = RecordedStep(
             id = "1",

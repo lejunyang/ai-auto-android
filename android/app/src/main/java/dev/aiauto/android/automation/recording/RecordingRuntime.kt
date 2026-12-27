@@ -48,11 +48,27 @@ object RecordingRuntime {
     @Volatile
     private var binding: Binding? = null
 
+    // 无障碍服务据此只在录制期间订阅内容变化并读取窗口。
+    private var observer: ((displayId: Int?) -> Unit)? = null
+
     private data class Binding(val sink: RecordingEventSink, val displayId: Int)
 
     fun isListening(): Boolean = binding != null
 
     fun isListeningOn(displayId: Int): Boolean = binding?.displayId == displayId
+
+    /** 服务可能在录制中途重连，注册时立即告知当前绑定。 */
+    @Synchronized
+    fun observe(observer: (displayId: Int?) -> Unit) {
+        this.observer = observer
+        observer(binding?.displayId)
+    }
+
+    /** 旧服务实例可能晚于新实例注册才销毁，只解除自己的监听。 */
+    @Synchronized
+    fun stopObserving(observer: (displayId: Int?) -> Unit) {
+        if (this.observer === observer) this.observer = null
+    }
 
     @Synchronized
     fun attach(eventSink: RecordingEventSink, displayId: Int = 0) {
@@ -62,12 +78,14 @@ object RecordingRuntime {
             "Another recording event sink is already attached"
         }
         binding = Binding(eventSink, displayId)
+        if (current == null) observer?.invoke(displayId)
     }
 
     @Synchronized
     fun detach(eventSink: RecordingEventSink) {
         if (binding?.sink === eventSink) {
             binding = null
+            observer?.invoke(null)
         }
     }
 

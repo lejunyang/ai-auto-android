@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityEvent
 
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 import dev.aiauto.android.accessibility.action.AccessibilityActionRouter
 import dev.aiauto.android.accessibility.model.AccessibilityCommand
@@ -26,6 +27,7 @@ import dev.aiauto.android.accessibility.settings.AccessibilitySettingsRepository
 import dev.aiauto.android.accessibility.snapshot.AccessibilitySnapshotter
 import dev.aiauto.android.accessibility.snapshot.recycleSafely
 import dev.aiauto.android.automation.recording.RecordingRuntime
+import dev.aiauto.android.automation.recording.RecordingWindowTracker
 import dev.aiauto.android.automation.recording.legacyRecordingDisplay
 import dev.aiauto.android.automation.session.AutomationSessionRuntime
 
@@ -35,8 +37,28 @@ class AiAutomationAccessibilityService :
     private lateinit var settingsRepository: AccessibilitySettingsRepository
     private lateinit var backend: AndroidAccessibilityBackend
     private lateinit var actionRouter: AccessibilityActionRouter
+    private lateinit var replayRouter: AccessibilityActionRouter
     private lateinit var screenshotExecutor: ExecutorService
     private lateinit var userTouchMonitor: UserTouchMonitor
+
+    // 录制期间单独占一个后台线程读窗口，避免阻塞事件送达。未录制时没有任务。
+    private val recordingExecutor = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "recording-windows").apply { isDaemon = true }
+    }
+    private val recordingWindows = RecordingWindowTracker(
+        capture = { displayId ->
+            (backend.displayWindowSnapshots(displayId) as? AccessibilityResult.Success)?.value.orEmpty()
+        },
+        schedule = { delayMs, task ->
+            // 服务销毁后线程池会拒绝任务，此时录制已经停止。
+            runCatching { recordingExecutor.schedule(task, delayMs, TimeUnit.MILLISECONDS) }
+        },
+    )
+
+    private val recordingObserver: (Int?) -> Unit = { displayId ->
+        if (displayId == null) recordingWindows.stop() else recordingWindows.start(displayId)
+        applyTargetPackages(recording = displayId != null)
+    }
 
     /**
      * Toast 与通知的捕获缓冲。
@@ -63,13 +85,15 @@ class AiAutomationAccessibilityService :
             backend = backend,
             selectorMatcher = SelectorMatcher(),
         )
+        replayRouter = AccessibilityActionRouter(backend, SelectorMatcher(), singleTap = true)
         screenshotExecutor = Executors.newSingleThreadExecutor { task ->
             Thread(task, "accessibility-screenshot").apply {
                 isDaemon = true
             }
         }
         settingsRepository.registerListener(this)
-        applyTargetPackages()
+        // 注册时会立即回调一次，由回调完成首次订阅配置。
+        RecordingRuntime.observe(recordingObserver)
         AccessibilityRuntime.attach(this)
     }
 
@@ -88,23 +112,20 @@ class AiAutomationAccessibilityService :
         val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             event.displayId.takeIf { it >= 0 }
         } else {
-            legacyRecordingDisplay(event.windowId)
+            legacyRecordingDisplay(event.windowId) ?: recordingWindows.displayOf(event.windowId)
         } ?: return
         if (!RecordingRuntime.isListeningOn(displayId)) return
-        val source = event.source ?: run {
-            RecordingRuntime.publish(event, source = null, displayId = displayId)
-            return
+        recordingWindows.onEvent(event)
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return
+        val source = event.source?.let { node ->
+            try {
+                (AccessibilitySnapshotter().snapshot(node) as? AccessibilityResult.Success)?.value
+            } finally {
+                node.recycleSafely()
+            }
         }
-        try {
-            val snapshot = AccessibilitySnapshotter().snapshot(source)
-            RecordingRuntime.publish(
-                event = event,
-                displayId = displayId,
-                source = (snapshot as? AccessibilityResult.Success)?.value,
-            )
-        } finally {
-            source.recycleSafely()
-        }
+        // 点击关掉了自己的窗口时来源已失效，改用点击之前的语义树核对。
+        RecordingRuntime.publish(event, source ?: recordingWindows.locate(event), displayId)
     }
 
     override fun onInterrupt() = Unit
@@ -118,6 +139,9 @@ class AiAutomationAccessibilityService :
 
     override fun onDestroy() {
         AccessibilityRuntime.detach(this)
+        RecordingRuntime.stopObserving(recordingObserver)
+        recordingWindows.stop()
+        recordingExecutor.shutdownNow()
         if (::settingsRepository.isInitialized) {
             settingsRepository.unregisterListener(this)
         }
@@ -157,6 +181,10 @@ class AiAutomationAccessibilityService :
         }
         return actionRouter.execute(command)
     }
+
+    /** 默认回放仍作用于活动窗口，但一次调用最多派发一次点按。 */
+    internal fun executeReplay(command: AccessibilityCommand): AccessibilityResult<ActionExecution> =
+        replayRouter.execute(command)
 
     /** 每次显式请求独占不可变的目标，避免并发请求和本地回放互相改变显示。 */
     internal fun executeOnDisplay(
@@ -243,7 +271,7 @@ class AiAutomationAccessibilityService :
         return controller.capture(expectedPackage)
     }
 
-    private fun applyTargetPackages() {
+    private fun applyTargetPackages(recording: Boolean = RecordingRuntime.isListening()) {
         val settings = settingsRepository.load()
         val packages = if (settings.isReady) {
             settings.targetPackages.toTypedArray()
@@ -266,7 +294,12 @@ class AiAutomationAccessibilityService :
             // configuration 以按位或的方式叠加事件类型，因此 manifest 里声明的
             // typeNotificationStateChanged 会被保留——Toast 捕获依赖它。
             // 若改成直接赋值就会静默丢掉该事件类型。
-            eventTypes = touchConfiguration.eventTypes
+            // 内容变化事件量大，只在录制时订阅，用来判断保留的语义树是否过期。
+            eventTypes = if (recording) {
+                touchConfiguration.eventTypes or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            } else {
+                touchConfiguration.eventTypes and AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED.inv()
+            }
             flags = touchConfiguration.flags
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 motionEventSources = touchConfiguration.motionEventSources
@@ -338,6 +371,10 @@ object AccessibilityRuntime {
         expectedPackage: String? = null,
     ): AccessibilityResult<ActionExecution> =
         service?.execute(command, expectedPackage) ?: serviceDisabled()
+
+    /** 默认回放专用入口，不在手势失败后换坐标补点。 */
+    fun executeReplay(command: AccessibilityCommand): AccessibilityResult<ActionExecution> =
+        service?.executeReplay(command) ?: serviceDisabled()
 
     /** 指定显示的请求不能降级到默认执行器。 */
     fun executeOnDisplay(

@@ -23,12 +23,17 @@
     <string name="recording_step_count">%1$d 个步骤</string>
     <string name="recording_step_time">录制时间 +%1$d ms</string>
     <string name="recording_secret_step">敏感输入：仅保存 secret 引用</string>
+    <string name="recording_step_disabled">已停用，回放时跳过</string>
+    <string name="recording_gap_step">当时界面已经变化，无法确定操作的是哪个控件，相关内容也没有保存。请重新录制；确认不需要这一步时，可在编辑器里停用或删除这个标记。</string>
+    <string name="recording_gap_system_step">这类系统操作会离开目标应用，脚本无法回放。确认不需要时，可在编辑器里停用或删除这个标记；后面用来关闭面板的返回步骤也要一起停用。</string>
+    <string name="recording_gap_count">有 %1$d 步没有录成可回放的动作。请重新录制，或在编辑器里停用或删除标记后再回放。</string>
     <string name="recording_secret_required">此脚本包含敏感输入。回放前必须提供对应的 secret，明文不会写入脚本。</string>
     <string name="recording_secret_label">本次回放 secret：%1$s</string>
     <string name="recording_secret_memory_notice">仅保留在当前详情页内存中，离开页面后立即丢弃。</string>
     <string name="recording_loading">正在加载脚本…</string>
     <string name="recording_all_steps">全部步骤</string>
     <string name="recording_replay_succeeded">回放完成</string>
+    <string name="recording_replay_step_skipped">已停用，跳过</string>
     <string name="recording_replay_failed">回放失败</string>
     <string name="recording_replay_intervention">选择器置信度不足或步骤要求人工接管。</string>
 </resources>

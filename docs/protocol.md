@@ -230,7 +230,9 @@ CLI 的 `--expect-generation` 与 MCP 的 `expectGeneration` 只在电脑端核�
 
 虚拟屏仅允许语义点击、长按、设值、滚动及 `ui.wait`、`ui.assert`。全脚本预检不通过时，
 App 的回放报告含首个不支持步骤的 `stepId`、`attempts:0`、`errorCode:CAPABILITY_UNAVAILABLE`
-及序号，未执行前缀。定屏等待不把空窗口当作 `notExists`。丢屏或锁屏停止，
+及序号，未执行前缀。含启用的 `recording.gap`（录制时没录到的步骤，或脚本不支持的系统操作）的脚本在任何显示上都会零动作拒绝，
+步骤 `errorCode` 为 `STEP_NOT_RECORDED`。该占位只允许出现在脚本 1.1 的步骤里，不是可执行动作。
+等待不把空窗口当作 `notExists`。丢屏或锁屏停止，
 报告标明 `DISPLAY_NOT_FOUND` 或 `DEVICE_LOCKED`。后置验证失败保留已提交动作的 `route`。
 App 仍用 `succeeded:false` 表示回放失败。显式定屏的 CLI 将失败转为非零退出，
 有报告时保留在 `error.details.report`，有失败步骤时另给 `error.details.stepId`。
@@ -335,7 +337,7 @@ Schema 合法不等于当前后端可执行。Bridge 对未实现但合法的动
 | 虚拟摄像头 | `VIRTUAL_CAMERA_BUSY`（仍有活动流，retryable=true、退出4，释放应用相机后重试close/stop，禁止kill helper）、`VIRTUAL_CAMERA_NOT_ENABLED`（未启用/旧helper，CLI退出6）、`VIRTUAL_CAMERA_UNAVAILABLE`（API/服务/创建失败，退出6）、`CAMERA_IMAGE_INVALID`（图片预算/格式/路径，退出2）、`CAMERA_VIDEO_INVALID`（视频预算/编码/路径，退出2） |
 | 录制/内部 | `SCRIPT_NOT_FOUND`、`INTERNAL_ERROR` |
 
-回放报告中的 `SECRET_REQUIRED`、`CONDITION_TIMEOUT`、
+回放报告中的 `STEP_NOT_RECORDED`、`SECRET_REQUIRED`、`CONDITION_TIMEOUT`、
 `SELECTOR_LOW_CONFIDENCE` 等是单步 `errorCode`，不是顶层稳定错误枚举。
 
 CLI 退出码：

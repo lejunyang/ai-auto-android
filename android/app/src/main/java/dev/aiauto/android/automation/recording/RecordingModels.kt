@@ -8,6 +8,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 const val RECORDING_SCHEMA_VERSION = "1.1"
 const val RECORDING_LEGACY_SCHEMA_VERSION = "1.0"
@@ -122,6 +124,31 @@ data class RecordedStep(
     val retry: RetryPolicy = RetryPolicy(),
     val failurePolicy: String = "stop",
 )
+
+/** 录制时确有一步但不能录成动作的占位：找不到目标，或是脚本不支持的系统操作。只记事件种类，不可执行。 */
+const val RECORDING_GAP_ACTION = "recording.gap"
+
+/**
+ * 会离开目标应用或锁住设备的系统操作，键是占位步骤的 `event`，值供界面说明。
+ * 打开通知栏等面板后读不到目标应用，回放必然停在半路，因此只留标记，不作为可执行步骤。
+ */
+val SYSTEM_GAP_LABELS = mapOf(
+    "notifications" to "打开通知栏",
+    "quickSettings" to "打开快捷设置",
+    "dismissNotificationShade" to "收起通知栏",
+    "lockScreen" to "锁屏",
+    "powerDialog" to "打开电源菜单",
+    "takeScreenshot" to "系统截屏",
+    "keyboardShortcuts" to "打开快捷键帮助",
+)
+
+/** 执行后目标应用会离开前台的动作，不能用“目标界面稳定”作为后置条件。 */
+val TARGET_LEAVING_ACTIONS = setOf("ui.home", "ui.recents")
+
+fun RecordedStep.isGap(): Boolean = action.type == RECORDING_GAP_ACTION
+
+fun RecordedStep.gapEvent(): String? =
+    (action.params["event"] as? JsonPrimitive)?.contentOrNull?.takeIf { isGap() }
 
 @Serializable
 data class RecordedAction(
